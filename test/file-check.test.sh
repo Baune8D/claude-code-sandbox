@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+
+# Suite for claude-sandbox-file-check, without a sandbox:
+#
+#     bash test/file-check.test.sh
+#
+# The check runs from this checkout against a home folder, a policy and repositories of its own,
+# and is given hook input as Claude Code gives it for Read, Write, Edit, NotebookEdit, Grep and Glob.
+
+set -u
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PASS=0
+FAIL=0
+SKIP=0
+WORK="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$WORK"' EXIT
+
+FAKE_HOME="$WORK/home"
+APP="$FAKE_HOME/Code/app"
+OTHER="$FAKE_HOME/Code/other"
+mkdir -p "$APP" "$OTHER" "$WORK/outside" "$FAKE_HOME/.npm" "$FAKE_HOME/.claude/plans" "$FAKE_HOME/.claude/projects/p" "$FAKE_HOME/.claude/backups" "$FAKE_HOME/Documents"
+for repo in "$APP" "$OTHER"; do git init -q "$repo"; done
+ln -s "$WORK/outside" "$APP/link"
+ln -s "$FAKE_HOME/.npm" "$WORK/npm-alias"
+ln -s "$FAKE_HOME/Documents" "$APP/docs"
+# Links a sandboxed command could make in a checkout, to the home folder and to /.
+ln -s "$FAKE_HOME" "$APP/up"
+ln -s / "$APP/root"
+# A folder whose name looks like a pattern, as Next.js's [id] folders do, with a link below it.
+mkdir -p "$APP/[id]" && ln -s "$FAKE_HOME/Documents" "$APP/[id]/docs"
+# Links to paths that do not exist: a file outside every open folder, and a folder.
+ln -s "$FAKE_HOME/.gradle/gradle.properties" "$APP/config-link"
+ln -s "$FAKE_HOME/missing" "$APP/missing-dir"
+# A link into a closed folder, for a .. after it, which the kernel resolves past the link.
+mkdir -p "$FAKE_HOME/Documents/child" && ln -s "$FAKE_HOME/Documents/child" "$APP/jump"
+# A repository whose denied folder is a link back to the repository itself.
+mkdir -p "$FAKE_HOME/Code/third" && ln -s "$FAKE_HOME/Code/third" "$FAKE_HOME/Code/third/up"
+# The policy opens no temporary folder, so that the suite's own, wherever mktemp puts it, is outside.
+# It closes the stand-in home folder for reading, as the real one closes /Users, and opens ~/Code and
+# ~/.claude again, but for ~/.claude/backups. HOME_POLICY opens the whole home folder for writing,
+# for the helper's folder.
+POLICY="$WORK/policy.json"
+HOME_POLICY="$WORK/home-policy.json"
+policy() {
+    jq -n --argjson write "$1" '{sandbox: {filesystem: {denyRead: ["~", "~/.claude/backups", "~/Code/third/up"], allowRead: ["~/Code", "~/.claude", "~/.npm"],
+                                                        allowWrite: $write, denyWrite: ["~/.npm/secret", "~/.npm/never", "~/Code/third/up", "~/.npm/locked/**"]},
+                                           network: {allowedDomains: []}}}'
+}
+policy '["~/Code", "~/.npm"]' > "$POLICY"
+policy '["~"]' > "$HOME_POLICY"
+unset CC_SANDBOX_DAEMON
+
+# exactly <name> <expected> <actual>
+exactly() {
+    if [[ $3 == "$2" ]]; then
+        PASS=$((PASS + 1))
+    else
+        FAIL=$((FAIL + 1))
+        printf 'FAIL %s\n  expected exactly: %s\n  got:              %s\n' "$1" "$2" "$3"
+    fi
+}
+
+# check <name> <expected substring> <actual output>
+check() {
+    if [[ $3 == *"$2"* ]]; then
+        PASS=$((PASS + 1))
+    else
+        FAIL=$((FAIL + 1))
+        printf 'FAIL %s\n  expected: %s\n  got:      %s\n' "$1" "$2" "$3"
+    fi
+}
+
+# The exit status, the last line file_check prints, compared whole: check would take exit 20 or
+# exit 255 for exit 2, and only exit 2 blocks the call.
+exits() {
+    exactly "$1" "exit $2" "${3##*$'\n'}"
+}
+
+# A case this machine cannot show, as a disk that tells letter case apart, or Linux, which has no
+# data volume: named, and counted in the summary, so a green run elsewhere does not read as one
+# that showed it.
+skip() {
+    SKIP=$((SKIP + 1))
+    printf 'SKIP %s\n' "$1"
+}
+
+# input <tool> <path> [cwd] — the hook's input for a call of the tool on the path.
+input() {
+    local field=file_path
+    [[ $1 == NotebookEdit ]] && field=notebook_path
+    jq -cn --arg tool "$1" --arg path "$2" --arg cwd "${3-$APP}" --arg field "$field" --arg transcript "$FAKE_HOME/.claude/projects/p/s-1.jsonl" \
+        '{session_id: "s-1", transcript_path: $transcript, cwd: $cwd, permission_mode: "auto", hook_event_name: "PreToolUse",
+          tool_name: $tool, tool_use_id: "toolu_1", tool_input: {($field): $path}}'
+}
+
+# file_check [input] — runs the check as Claude Code runs the hook, and prints its stderr and exit code.
+CHECK="$ROOT/bin/claude-sandbox-file-check"
+file_check() {
+    HOME="$FAKE_HOME" CC_SANDBOX_POLICY="${POLICY_SETTING-$POLICY}" CC_SANDBOX_SOCKET="$FAKE_HOME/.cache/claude-sandbox/daemon.sock" \
+        "${CHECK_SETTING-$CHECK}" <<<"$1" 2>&1
+    echo "exit $?"
+}
+
+exactly "a write in the session's checkout passes, and says nothing" "exit 0" "$(file_check "$(input Write "$APP/src/new/a.ts")")"
+exactly "so does an edit" "exit 0" "$(file_check "$(input Edit "$APP/README.md")")"
+exactly "and a MultiEdit, the legacy form of Edit" "exit 0" "$(file_check "$(input MultiEdit "$APP/README.md")")"
+exits "which is refused outside as Edit is" 2 "$(file_check "$(input MultiEdit "$FAKE_HOME/.zshrc")")"
+exactly "and a notebook edit" "exit 0" "$(file_check "$(input NotebookEdit "$APP/nb.ipynb")")"
+exactly "so does a write in another checkout, for changes across repositories" "exit 0" "$(file_check "$(input Write "$OTHER/a.md")")"
+exactly "and in a checkout from a session that started outside every folder the policy opens" "exit 0" \
+    "$(file_check "$(input Write "$APP/a.md" "$WORK/outside")")"
+exactly "a write where the policy opens a path passes" "exit 0" "$(file_check "$(input Write "$FAKE_HOME/.npm/_logs/a.log")")"
+exactly "a path is matched with its links resolved, as /tmp is /private/tmp" "exit 0" "$(file_check "$(input Write "$WORK/npm-alias/new/a.log")")"
+exactly "a plan passes, which only Claude's tools write" "exit 0" "$(file_check "$(input Write "$FAKE_HOME/.claude/plans/plan.md")")"
+exactly "so does auto memory, which only Claude's tools write" "exit 0" "$(file_check "$(input Write "$FAKE_HOME/.claude/projects/p/memory/MEMORY.md")")"
+exactly "in any project's folder, since a worktree session saves to its repository's, not the one beside its transcript" "exit 0" \
+    "$(file_check "$(input Write "$FAKE_HOME/.claude/projects/q/memory/MEMORY.md")")"
+
+out=$(file_check "$(input Write "$FAKE_HOME/.zshrc")")
+check "a write outside what a sandboxed command may write is refused" "$FAKE_HOME/.zshrc is outside what sandboxed commands may write" "$out"
+exits "with exit 2, which blocks the call" 2 "$out"
+check "and says what Claude can do instead" "ask the developer to paste the file in" "$out"
+check "naming the way out the session hook names, not nosandbox" "dangerouslyDisableSandbox, which asks the developer first" "$out"
+exactly "and nothing that starts with nosandbox" "" "$(grep -o nosandbox <<<"$out")"
+exits "a notebook outside is refused too" 2 "$(file_check "$(input NotebookEdit "$WORK/outside/nb.ipynb")")"
+exits "and so is the folder a session started in, when the policy does not open it, as for a command started there" 2 \
+    "$(file_check "$(input Write "$WORK/outside/a.md" "$WORK/outside")")"
+check "a deny inside an open folder is refused" "closed to sandboxed commands by ~/.npm/secret" "$(file_check "$(input Write "$FAKE_HOME/.npm/secret")")"
+check "a link out of the checkout is refused" "$APP/link/a is outside" "$(file_check "$(input Write "$APP/link/a")")"
+# On a disk that ignores case, as a Mac's does by default, another case names the same folder.
+mkdir -p "$FAKE_HOME/.npm/secret"
+if [[ -d $FAKE_HOME/.npm/SECRET ]]; then
+    check "a deny holds whatever the case the path is written in" "closed to sandboxed commands by ~/.npm/secret" "$(file_check "$(input Write "$FAKE_HOME/.npm/SECRET/a")")"
+else
+    skip "a deny holds whatever the case the path is written in: this disk tells letter case apart"
+fi
+exactly "a tool other than the file tools is not checked, whatever its name" "exit 0" \
+    "$(file_check "$(input mcp__files__write_file "$FAKE_HOME/.zshrc")")"
+for own in CLAUDE.md skills/my-skill/SKILL.md agents/my-agent.md commands/my-command.md; do
+    exactly "the developer's own ~/.claude/$own passes, which they edit with Claude" "exit 0" "$(file_check "$(input Write "$FAKE_HOME/.claude/$own")")"
+done
+exits "while Claude Code's own settings stay refused" 2 "$(file_check "$(input Write "$FAKE_HOME/.claude/settings.json")")"
+exits "and so do its plugins" 2 "$(file_check "$(input Write "$FAKE_HOME/.claude/plugins/x/hooks.json")")"
+exits "a project's folder outside its memory is refused, its transcripts among it" 2 "$(file_check "$(input Write "$FAKE_HOME/.claude/projects/p/s-1.jsonl")")"
+exits "and so is a memory folder deeper down" 2 "$(file_check "$(input Write "$FAKE_HOME/.claude/projects/p/x/memory/MEMORY.md")")"
+exits "the helper's folder is refused, even where the policy opens the home folder" 2 \
+    "$(POLICY_SETTING="$HOME_POLICY" file_check "$(input Write "$FAKE_HOME/.cache/claude-sandbox/tripped/s-1")")"
+exactly "while the rest of the home folder passes there, as for a command" "exit 0" \
+    "$(POLICY_SETTING="$HOME_POLICY" file_check "$(input Write "$FAKE_HOME/notes.md")")"
+
+exactly "a read in a checkout passes" "exit 0" "$(file_check "$(input Read "$APP/src/a.ts")")"
+exactly "so does a read in another folder allowRead opens inside the closed home folder" "exit 0" "$(file_check "$(input Read "$FAKE_HOME/.claude/plans/plan.md")")"
+exactly "and outside every closed folder, as for a command" "exit 0" "$(file_check "$(input Read "$WORK/outside/a.log")")"
+out=$(file_check "$(input Read "$FAKE_HOME/Documents/notes.md")")
+check "a read the policy closes is refused, naming the deny" "$FAKE_HOME/Documents/notes.md is closed to sandboxed commands by ~" "$out"
+exits "with exit 2" 2 "$out"
+check "a deny inside an allowRead closes it again" "closed to sandboxed commands by ~/.claude/backups" "$(file_check "$(input Read "$FAKE_HOME/.claude/backups/a.json")")"
+exits "a link into a closed folder is refused" 2 "$(file_check "$(input Read "$APP/docs/notes.md")")"
+if [[ -d $FAKE_HOME/.claude/BACKUPS ]]; then
+    check "a read deny holds whatever the case the path is written in" "closed to sandboxed commands by ~/.claude/backups" "$(file_check "$(input Read "$FAKE_HOME/.claude/BACKUPS/a.json")")"
+else
+    skip "a read deny holds whatever the case the path is written in: this disk tells letter case apart"
+fi
+check "a read of a relative path is refused rather than guessed" "not a plain absolute path" "$(file_check "$(input Read "src/a.ts")")"
+# shellcheck disable=SC2088  # the literal ~ is the case: the check must refuse a path it would have to expand
+check "so is a ~ path, which the check does not expand" "not a plain absolute path" "$(file_check "$(input Read "~/Code/app/a.ts")")"
+exactly "a write the read lists close passes where allowWrite opens it, as for a command" "exit 0" \
+    "$(POLICY_SETTING="$HOME_POLICY" file_check "$(input Write "$FAKE_HOME/Documents/notes.md")")"
+
+# search <tool> <cwd> [path] — the hook's input for a Grep or Glob call, with a path or without one.
+search() {
+    jq -cn --arg tool "$1" --arg cwd "$2" --arg path "${3-}" '{session_id: "s-1", cwd: $cwd, hook_event_name: "PreToolUse", tool_name: $tool,
+        tool_input: ({pattern: "**/*.ts"} + if $path == "" then {} else {path: $path} end)}'
+}
+for tool in Grep Glob; do
+    exactly "$tool in a checkout passes" "exit 0" "$(file_check "$(search "$tool" "$APP" "$APP/src")")"
+    exactly "$tool without a path passes in a session that started in a checkout" "exit 0" "$(file_check "$(search "$tool" "$APP")")"
+    out=$(file_check "$(search "$tool" "$APP" "$FAKE_HOME/Documents")")
+    check "$tool in a folder the policy closes is refused" "$FAKE_HOME/Documents is closed to sandboxed commands by ~" "$out"
+    exits "with exit 2" 2 "$out"
+    exits "$tool from the home folder is refused, as for grep -r there" 2 "$(file_check "$(search "$tool" "$APP" "$FAKE_HOME")")"
+    exits "$tool without a path is refused in a session that started in a closed folder" 2 "$(file_check "$(search "$tool" "$FAKE_HOME/Documents")")"
+    check "$tool with a relative path is refused rather than guessed" "not a plain absolute path" "$(file_check "$(search "$tool" "$APP" src)")"
+    exits "$tool through a link in a checkout to the home folder is refused" 2 "$(file_check "$(search "$tool" "$APP" "$APP/up")")"
+    check "$tool through a link to / is refused, since / holds the closed home folder" "would reach it" "$(file_check "$(search "$tool" "$APP" "$APP/root")")"
+    check "$tool of / is refused" "would reach it" "$(file_check "$(search "$tool" "$APP" /)")"
+    check "$tool of a folder with a closed one inside is refused" "holds ~/.claude/backups" "$(file_check "$(search "$tool" "$APP" "$FAKE_HOME/.claude")")"
+    exactly "while $tool of an open folder inside it passes" "exit 0" "$(file_check "$(search "$tool" "$APP" "$FAKE_HOME/.claude/plans")")"
+done
+exits "a read through a link to the home folder is refused" 2 "$(file_check "$(input Read "$APP/up/.zshrc")")"
+exits "a link below a folder named like a pattern is followed, not taken for one" 2 "$(file_check "$(input Read "$APP/[id]/docs/notes.md")")"
+exactly "while a file in that folder passes" "exit 0" "$(file_check "$(input Read "$APP/[id]/page.tsx")")"
+exits "and a write through the link is refused too" 2 "$(file_check "$(input Write "$APP/[id]/docs/new.md")")"
+out=$(file_check "$(input Write "$APP/config-link")")
+check "a write to a link that leads nowhere is refused, since where it leads cannot be checked" "cannot be followed" "$out"
+exits "with exit 2" 2 "$out"
+check "and so is a write below a folder link that leads nowhere" "cannot be followed" "$(file_check "$(input Write "$APP/missing-dir/new.md")")"
+check "and a read through it" "cannot be followed" "$(file_check "$(input Read "$APP/config-link")")"
+exactly "while a new file in a new folder in a checkout still passes" "exit 0" "$(file_check "$(input Write "$APP/brand/new/file.md")")"
+check "a deny on a link to a folder above it closes that folder, as sandbox-runtime resolves a deny" "closed to sandboxed commands by ~/Code/third/up" \
+    "$(file_check "$(input Read "$FAKE_HOME/Code/third/file")")"
+check "for writes too" "closed to sandboxed commands by ~/Code/third/up" "$(file_check "$(input Write "$FAKE_HOME/Code/third/new.md")")"
+check "a deny ending in /** closes the folder it names as well" "closed to sandboxed commands by ~/.npm/locked/**" "$(file_check "$(input Write "$FAKE_HOME/.npm/locked")")"
+check "a .. after a link is refused rather than dropped as text, which would check the checkout" "not a plain absolute path" "$(file_check "$(input Read "$APP/jump/../notes.md")")"
+check "and so is a write" "not a plain absolute path" "$(file_check "$(input Write "$APP/jump/../new.md")")"
+if [[ -d /System/Volumes/Data$APP ]]; then
+    check "a path under the data volume's own name for a folder is refused, a checkout's included" "/System/Volumes/Data" \
+        "$(file_check "$(input Read "/System/Volumes/Data$APP/README.md")")"
+    check "and a search of a folder that holds the data volume" "/System/Volumes/Data" "$(file_check "$(search Grep "$APP" /System)")"
+else
+    skip "paths under /System/Volumes/Data are refused: this machine has no data volume holding the checkout"
+fi
+exits "and so is a write" 2 "$(file_check "$(input Write "$APP/up/notes.md")")"
+check "a deny holds for a file that does not exist yet, whatever its letter case" "closed to sandboxed commands by ~/.npm/never" "$(file_check "$(input Write "$FAKE_HOME/.npm/NEVER")")"
+
+out=$(file_check "$(input Write "")")
+check "a call without an absolute path is refused" "not a plain absolute path" "$out"
+exits "with exit 2" 2 "$out"
+out=$(file_check "$(jq -cn --arg cwd "$APP" '{session_id: "s-1", cwd: $cwd, tool_name: "Write", tool_input: {}}')")
+check "a call that names no file is refused" "names no file" "$out"
+exits "with exit 2" 2 "$out"
+exits "input that is not JSON is refused" 2 "$(file_check 'not json')"
+
+out=$(POLICY_SETTING="$WORK/missing.json" file_check "$(input Write "$APP/a")")
+check "a policy that cannot be read refuses every write" "could not read the sandbox policy" "$out"
+check "and every read" "could not read the sandbox policy" "$(POLICY_SETTING="$WORK/missing.json" file_check "$(input Read "$APP/a")")"
+exits "with exit 2" 2 "$out"
+
+mkdir -p "$WORK/copy/bin" "$WORK/copy/lib"
+cp "$ROOT/bin/claude-sandbox-file-check" "$WORK/copy/bin/"
+cp "$ROOT/lib/helper-client.sh" "$WORK/copy/lib/"
+printf 'process.exit(1);\n' > "$WORK/copy/lib/file-check.ts"
+out=$(CHECK_SETTING="$WORK/copy/bin/claude-sandbox-file-check" file_check "$(input Read "$APP/a")")
+check "a check that crashes refuses the call" "could not check" "$out"
+exits "with exit 2, since Claude Code lets any other exit through" 2 "$out"
+
+printf '%s passed, %s failed\n' "$PASS" "$FAIL"
+((SKIP == 0)) || printf '%s skipped, which this machine cannot show\n' "$SKIP"
+((FAIL == 0))

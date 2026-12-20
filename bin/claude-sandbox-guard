@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Claude Code hooks that stop Claude while the sandbox is not working, as
+# sandbox.failIfUnavailable does for Claude Code's own:
+#
+#     claude-sandbox-guard prompt      UserPromptSubmit: lets the prompt through with the reason
+#     claude-sandbox-guard pre-tool    PreToolUse on Bash and Monitor: refuses the call
+#     claude-sandbox-guard post-tool   PostToolUse and PostToolUseFailure on Bash and Monitor:
+#                                      stops the session when three calls in a row did not
+#                                      reach the helper
+#
+# Each reads the hook's JSON on stdin. prompt and pre-tool check that CLAUDE_CODE_SHELL_PREFIX is
+# the prefix next to this script, and that the sandbox helper, started when none answers, would
+# wrap a call in the hook's working directory. Anything else, including a check that cannot be
+# made, refuses the call with exit 2 and the reason. The only exit 0 of pre-tool follows a passed
+# check. prompt lets the prompt through either way, showing the developer and telling Claude the
+# reason, since only Bash and Monitor calls go through the prefix and pre-tool refuses those.
+#
+# pre-tool registers the call with the helper, and post-tool asks whether a call from the
+# session reached the helper since. One that did not is let through, and the third in a row with
+# none confirmed in between stops the session: pre-tool refuses its calls from then on, until the
+# developer removes the record with the command the refusal names. That is a Claude Code that no
+# longer runs calls through the prefix, while a single one is more often a call Claude Code
+# refused before it started a shell. A background call or a Monitor gets its post-call hook before
+# the command starts, so post-tool waits for it.
+#
+# pre-tool also tells the helper whether the model sent the call with dangerouslyDisableSandbox,
+# which is how a Bash-tool call leaves the sandbox. That is not a check: pre-tool is the one hook
+# that runs before every Bash call, and Claude Code asks the developer about the flag after it.
+#
+# The hooks are configured in exec form, `command` with `args`, so they run without the prefix
+# and can report one that is broken. Claude Code blocks only on exit 2, so any other exit, a crash
+# among them, is turned into a refusal below. A guard that is missing cannot refuse; there the
+# missing prefix fails every Bash call instead.
+
+set -u
+mode=${1-}
+
+# warn <reason> — the prompt hook's output: the reason as a message to the developer and as context
+# for Claude.
+warn() {
+    local text="The sandbox is not working: $1. Claude Code refuses its Bash commands until it works again, and Claude can go on with its other tools."
+    /usr/bin/jq -cn --arg t "$text" '{systemMessage: $t, hookSpecificOutput: {hookEventName: "UserPromptSubmit", additionalContext: $t}}' 2> /dev/null && return
+    text='The sandbox is not working, and its guard could not say why, since /usr/bin/jq failed. Claude Code refuses its Bash commands until it works again, and Claude can go on with its other tools.'
+    printf '{"systemMessage":"%s","hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}\n' "$text" "$text"
+}
+
+# shellcheck disable=SC2329  # invoked by the EXIT trap below
+refuse_crash() {
+    local rc=$?
+    ((rc == 0)) && return
+    # A refusal ends pre-tool and post-tool with exit 2 on purpose. prompt never does: there it is
+    # bash's own, after a syntax error say, and would block the prompt.
+    ((rc == 2)) && [[ $mode != prompt ]] && return
+    if [[ $mode == prompt ]]; then
+        warn "the guard could not run (exit $rc)"
+        exit 0
+    fi
+    printf 'The sandbox guard could not run (exit %s). Claude Code runs no Bash commands until it works again, so tell the developer.\n' "$rc" >&2
+    exit 2
+}
+trap refuse_crash EXIT
+
+here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+prefix=$here/claude-sandbox-prefix
+
+# refuse <reason> — refuses the call, or lets the prompt through with the reason.
+refuse() {
+    if [[ $mode == prompt ]]; then
+        warn "$1"
+        exit 0
+    fi
+    printf 'The sandbox is not working: %s. Claude Code runs no Bash commands until it works again, so tell the developer.\n' "$1" >&2
+    exit 2
+}
+
+# A Mac may start this under its bash 3.2, so this check comes before anything that needs bash 5.
+(( BASH_VERSINFO[0] >= 5 )) || refuse "the sandbox needs bash 5, and this is bash $BASH_VERSION"
+
+case $mode in
+    prompt | pre-tool | post-tool) ;;
+    *) refuse "the guard was started as '$mode', not as prompt, pre-tool or post-tool" ;;
+esac
+
+# shellcheck source=SCRIPTDIR/../lib/helper-client.sh disable=SC1091  # the client is checked on its own
+. "$here/../lib/helper-client.sh" || refuse "could not load $here/../lib/helper-client.sh"
+{ read -r socket; read -r daemon; read -r node; } < <(helper_locations "$here")
+
+input=$(cat) || refuse "could not read the hook's input"
+/usr/bin/jq -e 'type == "object"' <<<"$input" > /dev/null 2>&1 || refuse "the hook's input is not JSON"
+field() { /usr/bin/jq -r --arg f "$1" '.[$f] // empty | if type == "string" then . else tojson end' <<<"$input"; }
+cwd=$(field cwd)
+session=$(field session_id)
+[[ $session =~ ^[A-Za-z0-9_-]{1,128}$ ]] || refuse "the hook's input has no session id the guard can use"
+problem=$(helper_folder_check "$socket") || refuse "$problem"
+tripped=${socket%/*}/tripped/$session
+printf -v unlock '! nosandbox rm %q' "$tripped"
+missed=${socket%/*}/unconfirmed/$session
+MISSES_BEFORE_STOP=3
+
+# ask <path> <json body> — leaves the helper's reply in the array reply.
+ask() {
+    local file problem
+    file=$(mktemp "${socket%/*}/reply.XXXXXX") || refuse "could not create a reply file in ${socket%/*}"
+    if ! problem=$(helper_request "$socket" "$daemon" "$node" "$1" "$2" "$file"); then
+        rm -f "$file"
+        refuse "$problem"
+    fi
+    readarray -d '' -t reply < "$file"
+    rm -f "$file"
+}
+
+tool_use_id=$(field tool_use_id)
+command=$(/usr/bin/jq -r '.tool_input.command // empty' <<<"$input")
+
+if [[ $mode == post-tool ]]; then
+    # A failure without an exit code is a call that never started, and exit 126 is the prefix
+    # refusing to run it. The error is `Exit code <n>`, followed by the command's stderr.
+    if [[ $(field hook_event_name) == PostToolUseFailure ]]; then
+        ran=$'^Exit code ([0-9]+)(\n|$)'
+        [[ $(field error) =~ $ran && ${BASH_REMATCH[1]} != 126 ]] || exit 0
+    fi
+    [[ $tool_use_id =~ ^[A-Za-z0-9_-]{1,128}$ ]] || refuse "the hook's input has no tool_use_id the guard can use"
+    body=$(/usr/bin/jq -cn --arg id "$tool_use_id" '{toolUseId: $id}') || refuse "could not describe the call to the sandbox helper"
+    # A background call and a Monitor get their post-call hook before the command starts, so the
+    # hook waits up to 5 s for it. Any other call has run by now and reached the helper or never will.
+    asks=1
+    [[ $(/usr/bin/jq -r '.tool_name == "Monitor" or .tool_input.run_in_background == true' <<<"$input") == true ]] && asks=25
+    for ((n = 1; n <= asks; n++)); do
+        ask /seen "$body"
+        case ${reply[0]-} in
+            seen) rm -rf "$missed"; exit 0 ;;
+            unknown) exit 0 ;;
+            pending) ((n < asks)) && /bin/sleep 0.2 ;;
+            *) refuse "the sandbox helper gave a reply the guard does not know" ;;
+        esac
+    done
+    # record <file> <text> — in owner-only folders, which mkdir -p leaves alone when another
+    # post-call hook created them first.
+    record() { (umask 077 && mkdir -p "${1%/*}") 2> /dev/null && printf '%s\n' "$2" > "$1"; }
+    # One file per missed call, so that post-call hooks running at once lose no count.
+    record "$missed/$tool_use_id" "" || refuse "a call did not reach the sandbox helper, and the guard could not record it"
+    misses=$(($(find "$missed" -maxdepth 1 -type f | wc -l)))
+    ((misses < MISSES_BEFORE_STOP)) && exit 0
+    rm -rf "$missed"
+    record "$tripped" "$command" || refuse "calls did not reach the sandbox helper, and the guard could not record it"
+    printf 'The sandbox did not see this %s call or the two before it, so they may have run outside the sandbox: %s\nClaude Code runs no more Bash commands in this session. Tell the developer, who can start a new session or let this one run commands again with: %s\n' \
+        "$(field tool_name)" "$command" "$unlock" >&2
+    exit 2
+fi
+
+# A stopped session keeps its prompts and Claude's other tools, which do not go through the prefix.
+if [[ $mode == pre-tool && -e $tripped ]]; then
+    printf 'The sandbox has stopped Bash in this session: three commands in a row did not reach the sandbox helper and may have run outside the sandbox (%s). Claude can go on with its other tools. Tell the developer, who can start a new session or let this one run commands again with: %s\n' \
+        "$(head -c 200 "$tripped" | tr '\n' ' ')" "$unlock" >&2
+    exit 2
+fi
+
+[[ $cwd == /* ]] || refuse "the hook's input has no working directory"
+[[ -n ${CLAUDE_CODE_SHELL_PREFIX-} ]] || refuse "CLAUDE_CODE_SHELL_PREFIX is not set, so commands would run without it"
+[[ -x $prefix && $(readlink -f -- "$CLAUDE_CODE_SHELL_PREFIX" 2>/dev/null) == "$(readlink -f -- "$prefix")" ]] ||
+    refuse "CLAUDE_CODE_SHELL_PREFIX is $CLAUDE_CODE_SHELL_PREFIX, not $prefix"
+
+[[ $mode == pre-tool ]] || tool_use_id=
+# A call's check also names its command and whether the model sent it with
+# dangerouslyDisableSandbox, which gives the session a pass out of the sandbox for that command.
+# The command goes straight from the hook's input, since $command lost the newlines it may end in,
+# which the call the helper sees keeps.
+body=$(/usr/bin/jq -c --arg cwd "$cwd" --arg shell "${CLAUDE_CODE_SHELL:-bash}" --arg session "$session" --arg id "$tool_use_id" \
+    '{cwd: $cwd, shell: $shell} + if $id != "" then {sessionId: $session, toolUseId: $id,
+        command: (.tool_input.command // "" | if type == "string" then . else tojson end),
+        unsandboxed: (.tool_input.dangerouslyDisableSandbox == true)} else {} end' <<<"$input") ||
+    refuse "could not describe the check to the sandbox helper"
+ask /check "$body"
+
+case ${reply[0]-} in
+    ok) exit 0 ;;
+    refused) refuse "${reply[1]-the sandbox helper refused}" ;;
+    *) refuse "the sandbox helper gave a reply the guard does not know" ;;
+esac

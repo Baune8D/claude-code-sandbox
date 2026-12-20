@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# `nosandbox <command> [args...]` runs a command outside the sandbox. It is for the developer's
+# own `!` commands, which carry no flag and pass no hook: Claude's calls leave the sandbox through
+# the Bash tool's dangerouslyDisableSandbox parameter, and the session hook names nosandbox only for
+# Claude to suggest to the developer.
+#
+# The sandbox helper takes a call whose first word is this script out of the sandbox, a `!`
+# command and a Bash-tool call alike, since it cannot tell them apart. An ask rule,
+# Bash(nosandbox *), makes Claude Code ask the developer before a Bash-tool call does, also in auto
+# mode; a `!` command is not put to a permission check. Called anywhere else, as in
+# `cd x; nosandbox y`, it is still in the sandbox, which SANDBOX_RUNTIME shows, so it refuses:
+# running its arguments there would look like a command that failed outside the sandbox. Outside
+# one, as in a terminal, it only runs them.
+
+if [[ $# -eq 0 ]]; then
+    echo "usage: nosandbox <command> [args...]" >&2
+    exit 2
+fi
+if [[ ${SANDBOX_RUNTIME-} == 1 ]]; then
+    echo "nosandbox: this runs in the sandbox, since nosandbox leaves it only as the first word of a command. Start a command of its own with it, and put what came before it in another. A Bash-tool call leaves the sandbox through its dangerouslyDisableSandbox parameter instead." >&2
+    exit 126
+fi
+exec "$@"

@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# CLAUDE_CODE_SHELL_PREFIX for Claude Code with its own sandbox switched off.
+#
+# Claude Code runs every Bash-tool call, every hook and every MCP server launch as
+# `<this script> <command string>`. Hooks and MCP servers run as they would without a prefix:
+# Claude Code never sandboxed them. For a Bash-tool call the prefix asks the sandbox helper
+# (lib/daemon.ts) over its unix socket how to run it, starts the helper when none answers, and
+# runs what the helper replies: sandbox-exec around the call, or the call itself when a pass
+# for the dangerouslyDisableSandbox flag, an exclusion or nosandbox takes it out. When no helper
+# can be reached it runs nothing.
+#
+# A Bash-tool call is recognised by what Claude Code always adds to it: the command text in
+# __CLAUDE_CC_COMMAND_TEXT, or a string ending in `&& pwd -P >| <file>`. Anything else
+# without CLAUDE_PROJECT_DIR, which Claude Code gives every hook and MCP launch, is treated
+# as a Bash-tool call too, so a change in Claude Code's format sandboxes rather than leaks.
+#
+# The socket's folder must be the user's own and outside what the sandbox may write: a helper
+# that answered from a folder a sandboxed command could write would decide what runs outside
+# the sandbox.
+
+set -u
+
+cmd=${1-}
+here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+shell=${CLAUDE_CODE_SHELL:-bash}
+
+is_bash_tool_call() {
+    [[ -n ${__CLAUDE_CC_COMMAND_TEXT+set} ]] && return 0
+    [[ $cmd =~ '&& pwd -P >| '[^[:space:]]+$ ]] && return 0
+    [[ -z ${CLAUDE_PROJECT_DIR-} ]]
+}
+
+is_bash_tool_call || exec "$shell" -c "$cmd"
+
+# OpenSSH starts the ProxyCommand that sandbox-runtime gives git by exec'ing $SHELL, which cannot
+# find a bare name such as the repositories' `bash`, so a call gets the one PATH finds.
+if [[ ${SHELL-} != /* ]] && found=$(command -v -- "${SHELL-}" 2> /dev/null) && [[ $found == /* ]]; then
+    export SHELL=$found
+fi
+
+refuse() {
+    printf 'claude-code-sandbox: %s, so the command did not run\n' "$1" >&2
+    exit 126
+}
+
+(( BASH_VERSINFO[0] >= 5 )) || refuse "the sandbox needs bash 5, and this is bash $BASH_VERSION"
+
+# shellcheck source=SCRIPTDIR/../lib/helper-client.sh disable=SC1091  # the client is checked on its own
+. "$here/../lib/helper-client.sh" || refuse "could not load $here/../lib/helper-client.sh"
+{ read -r socket; read -r daemon; read -r node; } < <(helper_locations "$here")
+problem=$(helper_folder_check "$socket") || refuse "$problem"
+
+# jq is the system's, not whichever a folder on PATH that the sandbox may write offers.
+carried=false
+[[ -n ${__CLAUDE_CC_COMMAND_TEXT+set} ]] && carried=true
+body=$(/usr/bin/jq -cn --arg command "$cmd" --arg cwd "$PWD" --arg shell "$shell" \
+    --arg text "${__CLAUDE_CC_COMMAND_TEXT-}" --argjson carried "$carried" --arg session "${CLAUDE_CODE_SESSION_ID-}" \
+    '{command: $command, cwd: $cwd, shell: $shell, commandText: (if $carried then $text else null end), sessionId: $session}') ||
+    refuse "could not describe the call to the sandbox helper"
+
+reply_file=$(mktemp "${socket%/*}/reply.XXXXXX") || refuse "could not create a reply file in ${socket%/*}"
+problem=$(helper_request "$socket" "$daemon" "$node" /wrap "$body" "$reply_file") || { rm -f "$reply_file"; refuse "$problem"; }
+readarray -d '' -t reply < "$reply_file"
+rm -f "$reply_file"
+
+case ${reply[0]-} in
+    sandboxed | unsandboxed) exec "${reply[@]:1}" ;;
+    refused) refuse "${reply[1]-the sandbox helper refused the call}" ;;
+    *) refuse "the sandbox helper gave a reply the prefix does not know" ;;
+esac

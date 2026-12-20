@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# A Claude Code PreToolUse hook on Read, Grep, Glob, Edit, MultiEdit, Write and NotebookEdit that
+# refuses a read or a write outside what a sandboxed command may read or write, apart from writes to
+# Claude Code's own plans and auto memory. Grep and Glob are checked by the folder they search.
+# lib/file-check.ts decides, from the sandbox's policy, and exits 2 with the reason for a refusal.
+#
+# The hook is configured in exec form, `command` with an empty `args`, as the guard's are. Claude
+# Code blocks only on exit 2, so any other exit, a crash among them, is turned into a refusal here:
+# a call that cannot be checked is not made. A check that is missing cannot refuse, and Claude Code
+# then lets the call through. It runs under bash 3.2 as well as 5.
+
+set -u
+
+# shellcheck disable=SC2329  # invoked by the EXIT trap below
+refuse_crash() {
+    local rc=$?
+    ((rc == 0 || rc == 2)) && return
+    printf "The sandbox could not check this call (exit %s). Claude Code does not make the call until the check works, so tell the developer.\n" "$rc" >&2
+    exit 2
+}
+trap refuse_crash EXIT
+
+here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+# shellcheck source=SCRIPTDIR/../lib/helper-client.sh disable=SC1091  # the client is checked on its own
+. "$here/../lib/helper-client.sh"
+{ read -r socket; read -r _; read -r node; } < <(helper_locations "$here")
+# Node keeps the stripped and compiled code in the helper's folder, which neither sandboxed commands
+# nor Claude's tools can write, so that a call takes about half the time. A folder that cannot be
+# used leaves the check uncached, not broken.
+if helper_folder_check "$socket" > /dev/null; then export NODE_COMPILE_CACHE="${socket%/*}/compile-cache"; fi
+"$node" --disable-warning=ExperimentalWarning "$here/../lib/file-check.ts" "${socket%/*}"

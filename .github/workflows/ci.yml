@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # The runner image ships Apple's bash 3.2; the prefix, the guard and the suites want 5.
+      - if: runner.os == 'macOS'
+        run: brew install bash
+
+      - run: bash --version | head -1
+
+      # Types, lint, unit tests and the shell suites. test:sandbox and test:install apply Seatbelt
+      # and must run on a Mac outside any sandbox; they are run by hand before a release.
+      - run: npm ci
+      - run: npm test
+
+  shellcheck:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck -x install.sh hooks/*.sh lib/helper-client.sh bin/* test/*.sh

@@ -1,0 +1,28 @@
+{
+  "name": "claude-code-sandbox",
+  "private": true,
+  "type": "module",
+  "description": "A Seatbelt sandbox for Claude Code's Bash tool and file tools on macOS, built on Anthropic's sandbox-runtime",
+  "engines": {
+    "node": "^22.18 || >=23.6"
+  },
+  "scripts": {
+    "typecheck": "tsc",
+    "lint": "eslint .",
+    "test": "tsc && eslint . && node --test test/*.test.ts && npm run test:shell",
+    "test:shell": "bash test/prefix.test.sh && bash test/guard.test.sh && bash test/file-check.test.sh && bash test/unsandboxed.test.sh && bash test/session-context.test.sh",
+    "test:sandbox": "bash test/sandbox.test.sh",
+    "test:install": "bash test/install.test.sh",
+    "postinstall": "node lib/patch-sandbox-runtime.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "0.0.83"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "22.20.5",
+    "eslint": "10.14.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.72.1"
+  }
+}
