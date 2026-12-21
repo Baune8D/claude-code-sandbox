@@ -159,7 +159,8 @@ done
 # is broken; the session hook needs no such thing, and runs as a shell command. A permission rule
 # names an absolute path with a leading //. The Edit denies keep Claude's own Edit and Write tools
 # out of the copy and the user's policy folder should the file check be missing, which then lets
-# every call through.
+# every call through. disableAllHooks is false so that, from a level above a repository's settings,
+# such as --settings, a repository's true cannot switch the guard and the file check off.
 /usr/bin/jq -n --arg root "$DEST" '
     def hook($cmd; $args): {type: "command", command: ($root + $cmd), args: $args};
     {
@@ -169,6 +170,7 @@ done
         deny: ["Edit(/" + $root + "/**)", "Edit(~/.config/claude-code-sandbox/**)"]
       },
       sandbox: {enabled: false},
+      disableAllHooks: false,
       hooks: {
         SessionStart: [{hooks: [{type: "command", command: ($root + "/hooks/session-context.sh")}]}],
         UserPromptSubmit: [{hooks: [hook("/bin/claude-sandbox-guard"; ["prompt"])]}],

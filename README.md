@@ -145,13 +145,15 @@ once for every machine.
 
 ## Switching it on
 
-Add `claude-settings.json` to your Claude Code settings in one of the two ways below. It sets:
+Add `claude-settings.json` to your Claude Code settings in one of the three ways below. It sets:
 
 - `env.CLAUDE_CODE_SHELL_PREFIX` to the prefix;
 - `sandbox.enabled: false`, so that Claude Code's own sandbox does not try to start inside this
   one, which macOS refuses;
 - the guard's and the file check's hooks, in exec form, so that they run without the prefix and
   can report one that is broken, and the session hook, as a shell command;
+- `disableAllHooks: false`, so that from a level above a repository's settings, a repository
+  cannot switch the guard and the file check off;
 - the ask rules `Bash(dangerouslyDisableSandbox:true)` and `Bash(nosandbox *)`, so that Claude
   Code asks you before either way out of the sandbox, in auto mode too;
 - `Edit` denies on the installed copy and on `~/.config/claude-code-sandbox`. The file check
@@ -161,7 +163,13 @@ Add `claude-settings.json` to your Claude Code settings in one of the two ways b
 It adds no `allow` rule. In auto mode, Claude Code's classifier still decides every Bash call, as
 it does without a sandbox. The sandbox only limits what an approved command can reach.
 
-### As managed settings (recommended)
+| Way | Who it reaches | A repository's settings can undo it |
+| --- | --- | --- |
+| [Managed settings](#as-managed-settings) | Every account on the Mac | No |
+| [`--settings`](#with---settings) | The sessions started with it | No (measured) |
+| [User settings](#as-user-settings) | One account | Yes |
+
+### As managed settings
 
 ```sh
 sudo mkdir -p "/Library/Application Support/ClaudeCode/managed-settings.d"
@@ -169,11 +177,11 @@ sudo cp ~/.local/share/claude-code-sandbox/claude-settings.json \
   "/Library/Application Support/ClaudeCode/managed-settings.d/claude-code-sandbox.json"
 ```
 
-Managed settings take precedence over every other settings file. Per Claude Code's
-documentation, drop-in files in `managed-settings.d` merge with `managed-settings.json`: lists are
-joined, and nested blocks such as `env` merge key by key. That makes this the only way a
-repository cannot undo the sandbox, see [the next section](#as-user-settings). The drop-in route
-is taken from the documentation and has not been measured yet.
+Managed settings take precedence over every other settings file, so a repository cannot undo
+the sandbox. Per Claude Code's documentation, drop-in files in `managed-settings.d` merge with
+`managed-settings.json`: lists are joined, and nested blocks such as `env` merge key by key. The
+drop-in route is taken from the documentation and has not been measured yet. It reaches every
+account on the Mac.
 
 If your organization delivers server-managed settings from claude.ai, Claude Code takes each key
 from the first managed source that has it, the server's first. `env` is the exception: it is
@@ -182,6 +190,27 @@ server's settings carry `hooks`, the guard's hooks may not. Check with whoever a
 or use user settings instead.
 
 To switch it off, delete the file.
+
+### With `--settings`
+
+```sh
+claude --settings ~/.local/share/claude-code-sandbox/claude-settings.json
+```
+
+Settings given on the command line rank above a repository's `.claude/settings.json` and
+`.claude/settings.local.json`, below managed settings only. Measured in a `claude -p` session whose
+repository set `env.CLAUDE_CODE_SHELL_PREFIX`, `disableAllHooks: true` and `sandbox.enabled: true`:
+the repository's other settings applied, while its commands still ran in this sandbox, through this
+prefix, with the session hook, the guard and the file check running and Claude Code's own sandbox
+off. It takes `disableAllHooks: false` in `claude-settings.json` for the hooks to hold.
+
+Pass it from whatever starts `claude`: an alias, or a wrapper first on `PATH` for tools that start
+`claude` without a shell, as [claude-code-accounts](https://github.com/Baune8D/claude-code-accounts)
+does, see [Several accounts](#several-accounts). Subcommands take it too: `claude --settings <file>
+--version` and `claude --settings <file> mcp list` ran as without it. The file is outside every
+settings layer, so nothing that writes settings files changes it.
+
+To switch it off, stop passing it.
 
 ### As user settings
 
@@ -214,9 +243,13 @@ a folder its settings can do three things:
 Sandboxed commands can write a checkout's `.claude` folder, so a command can loosen the next
 session this way. That is within what this sandbox does not guard against, see
 [What it protects, and what it does not](#what-it-protects-and-what-it-does-not), but it is easier
-here than under managed settings, where a repository can do neither. Your `ask` and `deny` rules
+here than with managed settings or `--settings`, where a repository can do none of these. Your `ask` and `deny` rules
 hold either way: Claude Code checks deny and ask rules from every settings file before any allow
 rule.
+
+A tool that rewrites the file can drop the merged entries. claude-code-accounts' `sync-settings`
+is one: it replaces each list the base settings also have, hooks included, so use `--settings`
+there.
 
 To switch it off, remove the merged keys.
 
@@ -247,6 +280,16 @@ The sandbox takes no settings from a configuration folder that the policy lets s
 write, such as one inside a checkout. A command could have written that folder's `settings.json`,
 and its `excludedCommands` would decide what runs outside the sandbox. Such a session's Bash calls
 and file tools are refused, with the reason.
+
+With claude-code-accounts, pass the settings from its wrapper for the accounts that should run
+sandboxed:
+
+```sh
+exec "$HOME/.local/bin/claude" --settings "$HOME/.local/share/claude-code-sandbox/claude-settings.json" "$@"
+```
+
+Put your own additions to the policy in the account's `settings.json`, under `sandbox`. The base
+settings have no `sandbox` block, so `sync-settings` keeps them.
 
 ## The policy
 

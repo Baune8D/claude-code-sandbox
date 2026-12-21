@@ -149,6 +149,7 @@ exactly "with the argument each hook of the guard needs" '["prompt","pre-tool","
 exactly "the ask rules that keep both ways out of the sandbox behind a prompt" '["Bash(dangerouslyDisableSandbox:true)","Bash(nosandbox *)"]' "$(jq -c .permissions.ask <<<"$settings")"
 check "and an Edit deny on the copy, as an absolute path" "\"Edit(/$DEST/**)\"" "$settings"
 exactly "with Claude Code's own sandbox off" "false" "$(jq .sandbox.enabled <<<"$settings")"
+exactly "and hooks explicitly on, so that a repository's settings below cannot switch them off" "false" "$(jq .disableAllHooks <<<"$settings")"
 
 out=$(env -i HOME="$REAL_HOME" PATH=/usr/bin:/bin CC_SANDBOX_INSTALL_SOURCE="$ROOT" CC_SANDBOX_INSTALL_DIR="$WORK/with space/sandbox" /bin/sh "$ROOT/install.sh" 2>&1; echo "exit $?")
 check "a destination a shell would split is refused, since the settings name it unquoted" "may hold only letters, digits" "$out"
