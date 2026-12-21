@@ -731,6 +731,17 @@ check "while one under its .claude/worktrees is open" "committed" \
     "$(scoped_call_in "$SCOPED/.claude/worktrees/wt" 'echo x > wt-file && git add wt-file && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm wt && echo committed')"
 check "with that worktree's own settings closed too" "Operation not permitted" \
     "$(scoped_call_in "$SCOPED/.claude/worktrees/wt" ': >> .claude/settings.json')"
+# A branch whose .claude/settings.json differs: switching to it in the sandbox switches, and leaves the
+# closed file as it was, which git then reports as changed, so that a commit of everything would
+# carry the old settings onto the branch.
+git -C "$SCOPED" checkout -q -b other-settings && jq '.sandbox.excludedCommands = ["true"]' "$ROOT/examples/scoped-repository.json" >"$SCOPED/.claude/settings.json" \
+    && git -C "$SCOPED" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qam other && git -C "$SCOPED" checkout -q - || exit 1
+out=$(scoped_call 'git checkout other-settings; echo "exit $?"; git rev-parse --abbrev-ref HEAD; git status --short')
+check "a branch switch that would change the project's settings says it could not" "unable to unlink old '.claude/settings.json': Operation not permitted" "$out"
+check "yet switches, with exit 0" "exit 0
+other-settings" "$out"
+check "and leaves the file as it was, which git reports as changed" " M .claude/settings.json" "$out"
+git -C "$SCOPED" checkout -q -f - || exit 1
 rm -f "/private/tmp/$PROBE-scoped-cwd"
 
 echo "$PASS passed, $FAIL failed"
