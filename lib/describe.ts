@@ -30,5 +30,6 @@ process.stdout.write(
     appleEvents: effective.settings.sandbox?.allowAppleEvents === true,
     ...(dir === defaultDir ? {} : { closedDefault: short(defaultDir) }),
     ...(effective.problem ? { problem: effective.problem } : {}),
+    ...(effective.awaitingTrust ? { awaitingTrust: true } : {}),
   })}\n`,
 );

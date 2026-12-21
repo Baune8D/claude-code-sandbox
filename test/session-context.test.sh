@@ -136,6 +136,19 @@ mkdir -p "$WORK/unconfigured"
 UNCONFIGURED=$(CC_SANDBOX_MANAGED_DIR="$WORK/unconfigured" hook "$WORK/unconfigured-env" | jq -r .hookSpecificOutput.additionalContext)
 check "with no layer closing reads, it says the sandbox refuses commands until configured" has "$UNCONFIGURED" "until it is configured for $SHORT_PROJ: no settings layer closes any reads"
 check "and where the developer configures it" has "$UNCONFIGURED" "They configure it in $SHORT_PROJ/.claude/settings.json or .claude/settings.local.json"
+check "the refusal leads the text" has "$(head -n 1 <<<"$UNCONFIGURED")" "The sandbox refuses every Bash command"
+# A project whose own settings would configure it, which Claude Code does not trust yet: trust is
+# what the developer is told to give, not settings they already have.
+mkdir -p "$WORK/proj/.claude"
+printf '{"sandbox": {"filesystem": {"denyRead": ["/Users"]}}}\n' > "$WORK/proj/.claude/settings.json"
+UNTRUSTED=$(CC_SANDBOX_MANAGED_DIR="$WORK/unconfigured" CC_SANDBOX_CLAUDE_JSON="$WORK/no-claude.json" hook "$WORK/untrusted-env" | jq -r .hookSpecificOutput.additionalContext)
+check "with an untrusted project whose settings would configure it, it says the sandbox waits for trust" has "$UNTRUSTED" "Claude Code does not trust $(cd "$WORK/proj" && pwd -P) yet"
+check "and tells the developer to accept the trust dialog" has "$UNTRUSTED" "opens the project in an interactive Claude Code session once and accepts the trust dialog"
+check "rather than to configure what is configured" lacks "$UNTRUSTED" "They configure it in"
+jq -n --arg p "$(cd "$WORK/proj" && pwd -P)" '{projects: {($p): {hasTrustDialogAccepted: true}}}' > "$WORK/claude.json"
+TRUSTED=$(CC_SANDBOX_MANAGED_DIR="$WORK/unconfigured" CC_SANDBOX_CLAUDE_JSON="$WORK/claude.json" hook "$WORK/trusted-env" | jq -r .hookSpecificOutput.additionalContext)
+check "once trusted, the project's settings configure it" has "$TRUSTED" "comes from $WORK/user-settings.json, $SHORT_PROJ/.claude/settings.json, merged"
+rm -r "$WORK/proj/.claude"
 
 # The hook puts the sandbox's bin folder on PATH for the developer's `! nosandbox`.
 # shellcheck disable=SC2016  # expanded by the inner bash, which gets the file as its argument

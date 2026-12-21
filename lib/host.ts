@@ -81,6 +81,8 @@ export interface Effective {
   sources: { scope: Scope; file: string }[];
   // Whether Claude Code trusts the project, so that its settings count.
   trusted: boolean;
+  // Whether trust is all that keeps the project's own settings from configuring the sandbox.
+  awaitingTrust?: boolean;
 }
 
 // The sandbox's configuration for a project of the configuration folder: the user's settings, the
@@ -139,7 +141,24 @@ export function readSettings(dir: string, project: string): Effective {
   const dirProblem = configDirProblem(settings, dir, MAC_CHECK()) ?? configDirProblem(withoutOwn, dir, MAC_CHECK());
   if (dirProblem) return { settings: {}, problem: dirProblem, sources, trusted };
   let problem = unconfiguredProblem(settings);
-  if (problem && !trusted) problem += `. Claude Code does not trust ${toplevel ?? project} yet, so its .claude settings do not count: start Claude Code there and accept the trust dialog`;
+  if (problem && !trusted) {
+    // The project's files as they would count once trusted, read without refusing on them.
+    const waiting = projectSettingsFiles(project).flatMap((file, i): Layer[] => {
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+        return layerProblem(parsed) ? [] : [{ scope: i === 0 ? 'project' : 'local', source: file, settings: parsed }];
+      } catch {
+        return [];
+      }
+    });
+    const awaitingTrust = waiting.length > 0 && unconfiguredProblem(mergeLayers([...layers, ...waiting], bases)) === null;
+    const where = toplevel ?? project;
+    if (awaitingTrust) {
+      problem = `Claude Code does not trust ${where} yet, and the sandbox counts the project's .claude settings, which would configure it, only once it does: open the project in an interactive Claude Code session and accept the trust dialog, since claude -p records no trust`;
+      return { settings, problem, sources, trusted, awaitingTrust };
+    }
+    problem += `. Claude Code does not trust ${where} yet either, so its .claude settings would not count`;
+  }
   return { settings, problem, sources, trusted };
 }
 

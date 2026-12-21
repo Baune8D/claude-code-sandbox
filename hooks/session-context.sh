@@ -43,6 +43,7 @@ project=$(value project)
 jobs=$(value jobs)
 closed_default=$(value closedDefault)
 problem=$(value problem)
+awaiting_trust=$(value awaitingTrust)
 apple_events=$(value appleEvents)
 [[ -n $jobs ]] || jobs="the jobs folder of Claude Code's configuration folder"
 
@@ -66,7 +67,11 @@ if [[ -n $closed_default ]]; then
     context+=$'\n\n'"This session runs under its own Claude Code configuration folder, and ${closed_default}, the default one, belongs to another account: it stays closed to reads, apart from what this session's folder links into it, such as shared skills."
 fi
 if [[ -n $problem ]]; then
-    context+=$'\n\n'"The sandbox refuses every Bash command and Claude's file tools in this session until it is configured for ${project}: ${problem}. Tell the developer. They configure it in ${project}/.claude/settings.json or .claude/settings.local.json, or in their own settings, as the claude-code-sandbox README's Configuring it describes; neither Claude nor a sandboxed command can write those files."
+    # What the developer does about it: trust the project, or configure the sandbox.
+    remedy="They configure it in ${project}/.claude/settings.json or .claude/settings.local.json, or in their own settings, as the claude-code-sandbox README's Configuring it describes; neither Claude nor a sandboxed command can write those files."
+    [[ $awaiting_trust == true ]] && remedy="The project's settings already configure it: the developer opens the project in an interactive Claude Code session once and accepts the trust dialog, then starts a new session."
+    # The refusal leads, ahead of what the sandbox would allow, since nothing runs until it is lifted.
+    context="Bash commands in this session run in claude-code-sandbox, a Seatbelt sandbox that takes the place of Claude Code's own. The sandbox refuses every Bash command and Claude's file tools in this session until it is configured for ${project}: ${problem}. Tell the developer. ${remedy}"$'\n\n'"${context#*$'\n\n'}"
 elif [[ -n $sources ]]; then
     context+=$'\n\n'"The sandbox's configuration for ${project} comes from ${sources}, merged as Claude Code merges its settings. When the developer asks why something is closed, read those files rather than guess, and suggest the entry that would open it. Only the developer can change them: neither Claude's file tools nor a sandboxed command may write them."
 fi

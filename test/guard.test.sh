@@ -107,6 +107,13 @@ check "with exit 2" "exit 2" "$out"
 out=$(guard prompt)
 check "and shows the reason on the prompt" "the fake helper is unhealthy" "$out"
 check "which goes through" "exit 0" "$out"
+check "telling Claude it can go on with its other tools" "Claude can go on with its other tools" "$out"
+
+GROUP=unconfigured
+FAKE_HELPER_CHECK=unconfigured guard pre-tool > /dev/null
+out=$(guard prompt)
+check "an unconfigured sandbox's prompt says the file tools are refused too" "refuses its Bash commands and Claude's file tools until it is configured" "$out"
+check "and not that Claude can go on with them" "absent" "$([[ $out == *"other tools"* ]] && echo present || echo absent)"
 
 GROUP=broken
 out=$(CC_SANDBOX_DAEMON="$WORK/no-such-helper.ts" guard pre-tool)
