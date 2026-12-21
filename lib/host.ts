@@ -166,7 +166,7 @@ export function readSettings(dir: string, project: string): Effective {
 // under another folder: the real paths that the links directly in the folder, and in its skills
 // folder, lead to, where they lie inside ~/.claude; a link to all of it opens nothing. An account set up to share CLAUDE.md, agents and
 // skills with the default one links them so, and keeps them readable that way. A link elsewhere opens
-// nothing; the policy decides there. Neither sandboxed commands nor Claude's tools can make a link
+// nothing; the configuration decides there. Neither sandboxed commands nor Claude's tools can make a link
 // in the folder.
 export function linkedIntoDefault(dir: string): string[] {
   const defaultDir = join(homedir(), '.claude');
@@ -213,7 +213,7 @@ function realWithCase(p: string): string {
   }
 }
 
-// A policy entry with the links in its nearest existing folder resolved, as Seatbelt matches it:
+// A configuration entry with the links in its nearest existing folder resolved, as Seatbelt matches it:
 // /var is /private/var, also for a file that does not exist yet. A glob keeps its pattern after
 // the part that names folders.
 export const resolved = (p: string): string => resolvedWith(p, real);

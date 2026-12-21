@@ -2,7 +2,7 @@
 # A Claude Code PreToolUse hook on Read, Grep, Glob, Edit, MultiEdit, Write and NotebookEdit that
 # refuses a read or a write outside what a sandboxed command may read or write, apart from writes to
 # Claude Code's own plans and auto memory. Grep and Glob are checked by the folder they search.
-# lib/file-check.ts decides, from the sandbox's policy, and exits 2 with the reason for a refusal.
+# lib/file-check.ts decides, from the sandbox's configuration, and exits 2 with the reason for a refusal.
 #
 # The hook is configured in exec form, `command` with an empty `args`, as the guard's are. Claude
 # Code blocks only on exit 2, so any other exit, a crash among them, is turned into a refusal here:

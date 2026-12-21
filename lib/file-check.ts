@@ -4,8 +4,8 @@
 //
 //     node file-check.ts <helper folder>
 //
-// Claude's file tools may read and write what a sandboxed command may, as the sandbox's policy draws
-// it, wherever the session started. Each names one absolute path, which is checked as it is given:
+// Claude's file tools may read and write what a sandboxed command may, as the sandbox's configuration
+// draws it, wherever the session started. Each names one absolute path, which is checked as it is given:
 // nothing is expanded, joined or parsed. Grep and Glob are checked by the folder they search, the
 // session's when they name none, which must be readable with nothing closed below it, and their
 // patterns are not looked at. Writes may also go to Claude Code's own folders, which commands only
@@ -42,7 +42,7 @@ function refuse(reason: string, instead: string): never {
 // repository's worktrees and subfolders share one memory folder that is not the one beside the
 // session's transcript and that nothing in the hook's input names, so every project's is open. And the developer's own setup,
 // which they edit with Claude: the user CLAUDE.md, skills, agents and commands. Claude Code's
-// settings and plugins are not among them, and the policy's denyWrite closes them anyway.
+// settings and plugins are not among them, and the sandbox closes them to writes anyway.
 const OWN_FOLDERS = [
   join(CONFIG_DIR, 'plans'),
   join(CONFIG_DIR, 'projects', '*', 'memory'),

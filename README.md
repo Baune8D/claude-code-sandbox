@@ -5,23 +5,29 @@
 
 A Seatbelt sandbox for Claude Code on macOS that takes the place of Claude Code's built-in one.
 It is built on the same library, Anthropic's
-[sandbox-runtime](https://github.com/anthropics/sandbox-runtime), and reads a policy in the
-same shape as Claude Code's `sandbox` settings. It differs in three ways:
+[sandbox-runtime](https://github.com/anthropics/sandbox-runtime), and reads its configuration
+from the `sandbox` blocks of Claude Code's own settings files, merged as Claude Code merges them.
+It differs in four ways:
 
-- **It can open what Claude Code's settings have no key for.** That covers System V semaphores
-  (lmdb, and with it Angular's build cache), sysctl reads, stopping a dev server an earlier call
-  started, `/bin/ps`, the folder listings .NET needs, Chromium's and Electron's Mach services for
-  Playwright and Cypress, and writing `.idea`, `.vscode`, `.git/hooks`, `.gitmodules` and all of
-  `.claude` in a checkout.
-- **It holds Claude's file tools to the same policy.** Read, Grep and Glob may read what a
+- **A repository can configure it alone.** Switch it on for one repository and give it that
+  repository's paths, domains and tools, in the repository's own `.claude` settings. Sandboxed
+  commands and Claude's file tools cannot write those settings, so only you change them.
+- **It can open what Claude Code's settings have no key for.** Named presets cover System V
+  semaphores (lmdb, and with it Angular's build cache), sysctl reads, stopping a dev server an
+  earlier call started, `/bin/ps`, the folder listings .NET needs, Chromium's and Electron's Mach
+  services for Playwright and Cypress, and the parts of a checkout sandbox-runtime closes, such as
+  `.git/hooks`. Raw Seatbelt rules cover the rest.
+- **It holds Claude's file tools to the same configuration.** Read, Grep and Glob may read what a
   sandboxed command may read, and Edit, Write and NotebookEdit may write what it may write.
 - **It can close ports on localhost.** It closes them both to a command's own connections and to
   the filtering proxy, for local servers that take calls without a password, such as an IDE's MCP
   server.
 
-Everything else behaves like Claude Code's own sandbox. That includes the network allowlist,
-the credential denies, `excludedCommands`, and the Bash tool's `dangerouslyDisableSandbox`
-parameter, which runs a call outside the sandbox after you approve it.
+No configuration ships with it. Until your settings close reads, it refuses every command, since
+sandbox-runtime reads everything it is not told to deny. Everything else behaves like Claude
+Code's own sandbox. That includes the network allowlist, the credential denies,
+`excludedCommands`, and the Bash tool's `dangerouslyDisableSandbox` parameter, which runs a call
+outside the sandbox after you approve it.
 
 > **Status:** a prototype. It relies on Claude Code and sandbox-runtime internals that change
 > between versions, see [What it depends on](#what-it-depends-on). It runs on macOS on Apple
@@ -33,7 +39,7 @@ parameter, which runs a call outside the sandbox after you approve it.
 - [Requirements](#requirements)
 - [Installing](#installing)
 - [Switching it on](#switching-it-on)
-- [The policy](#the-policy)
+- [Configuring it](#configuring-it)
 - [Leaving the sandbox](#leaving-the-sandbox)
 - [The guard](#the-guard)
 - [The file check](#the-file-check)
@@ -52,11 +58,11 @@ Bash-tool call, shell-form hook and stdio MCP server launch as
 
 - **Hooks and MCP servers** run as they would without a prefix. Claude Code never sandboxed them.
 - **Bash-tool calls** go to the sandbox helper, `lib/daemon.ts`, a long-lived process the prefix
-  asks over a Unix socket how to run each call. The helper builds a sandbox-runtime configuration
-  from the policy, adds its own Seatbelt rules (`policy/extra-rules.sb` and a few generated ones)
-  to the generated profile, and replies with the `sandbox-exec` command to run. The prefix runs it
-  in its own place. Commands go through sandbox-runtime's filtering proxy, which lives as long as
-  the helper.
+  asks over a Unix socket how to run each call. The helper reads the settings layers, builds a
+  sandbox-runtime configuration from them, appends the Seatbelt rules of the presets they name and
+  their raw rules to the generated profile, and replies with the `sandbox-exec` command to run.
+  The prefix runs it in its own place. Commands go through sandbox-runtime's filtering proxy,
+  which lives as long as the helper.
 - **Three kinds of call run outside the sandbox**, as they do under Claude Code's own sandbox: a
   call the model sent with `dangerouslyDisableSandbox`, a simple command that an
   `excludedCommands` entry names, and a call whose first word is `nosandbox`. See
@@ -66,38 +72,62 @@ Three hooks complete it:
 
 - `bin/claude-sandbox-guard` stops Claude's Bash and Monitor calls while the sandbox is not
   working, as `sandbox.failIfUnavailable` does. See [The guard](#the-guard).
-- `bin/claude-sandbox-file-check` holds Claude's file tools to the policy. See
+- `bin/claude-sandbox-file-check` holds Claude's file tools to the configuration. See
   [The file check](#the-file-check).
 - `hooks/session-context.sh`, a SessionStart hook, tells the model about the sandbox, since Claude
   Code's system prompt no longer does with its own sandbox off. It covers where commands may read
-  and write, read from the policy itself, and how a call leaves the sandbox. It also puts
-  `nosandbox` on `PATH` for your own `!` commands.
+  and write, read from the configuration itself, how a call leaves the sandbox, and why the
+  sandbox refuses, when it does. It also puts `nosandbox` on `PATH` for your own `!` commands.
+
+### The project
+
+Every call belongs to a project: the folder whose `.claude` settings count. When the sandbox is
+switched on with `claude-sandbox enable`, that is the repository it was switched on for, which
+`CC_SANDBOX_PROJECT` names, wherever a call starts, in a nested repository or a submodule too.
+Otherwise it is the repository a call starts in, or that folder outside one.
 
 ### The helper
 
 The first Bash call starts the helper in a session of its own, so that it outlives that call, and
 every later call reuses it. Calls that arrive at the same moment start only one helper between
-them. The helper exits, and the next call starts a new one, in four cases:
+them. The helper reads the settings again on every call:
 
-- its own code or `extra-rules.sb` changes, as an update does;
-- the policy's network, credential or Apple Events settings change;
+- A change to the filesystem lists counts from the next call.
+- A change to the network lists, credentials or Apple Events is swapped into sandbox-runtime and
+  its proxy with `updateConfig`. The proxy reads it at its next connection, so a process already
+  running keeps the connections it has.
+- A change to the presets or raw rules is tried once, by running `true` under the new profile, and
+  refused with Seatbelt's own error if Seatbelt rejects it.
+
+The helper exits, and the next call starts a new one, in three cases:
+
+- its own code changes, as an update does;
 - another helper takes its socket;
 - its proxy's DNS lookups stall, see below.
 
-The rest of the policy is read again on every call.
+Otherwise it keeps running, unless `CC_SANDBOX_IDLE_SECONDS` is set and no call reaches it for
+that long.
 
-Each Claude Code configuration folder gets a helper of its own, see
-[Several accounts](#several-accounts). The socket is `~/.cache/claude-sandbox/<checksum>.sock`, named
-after the folder, created 0600 in a folder created 0700. The prefix refuses a folder that is a link
-or is not yours. Every profile denies sandboxed commands
-writes to that folder, and the helper refuses every call when an `allowUnixSockets` entry would let
-a command connect to its socket. A command that could plant or reach the socket would decide what
-runs outside the sandbox. When no helper can be reached, the prefix runs nothing and exits 126.
+Each project of each Claude Code configuration folder gets a helper of its own, see
+[Several accounts](#several-accounts). The socket is `~/.cache/claude-sandbox/<checksum>.sock`,
+named after the folder and the project, created 0600 in a folder created 0700. The prefix refuses
+a folder that is a link or is not yours. A helper refuses a call from another configuration folder
+or project. Every profile denies sandboxed commands writes to the helpers' folder, and the helper
+refuses every call when an `allowUnixSockets` entry would let a command connect to its socket. A
+command that could plant or reach the socket would decide what runs outside the sandbox. When no
+helper can be reached, the prefix runs nothing and exits 126.
 
-The helper also refuses every call when the policy lacks the shape it reads, such as
-`sandbox.filesystem.denyRead` and `sandbox.network.allowedDomains`. sandbox-runtime reads
-everything it is not told to deny, so a policy it misread would give a sandbox without its read
-denies.
+The helper refuses every call, with the reason, in four cases:
+
+- a settings file cannot be read or is not valid JSON;
+- a file's `sandbox` block has a shape the helper cannot read, such as a list of something other
+  than strings, or a preset that does not exist;
+- the configuration folder lies where sandboxed commands may write, see
+  [Several accounts](#several-accounts);
+- no settings layer closes reads, see [Configuring it](#configuring-it).
+
+It never skips a file it cannot use: skipping a file with read denies in it would open what they
+close.
 
 sandbox-runtime's proxy looks up each allowed domain with Node's `dns.lookup`, on libuv's thread
 pool. A lookup stays queued after the connection that asked for it is gone, so enough slow lookups
@@ -117,8 +147,8 @@ sandbox-runtime sets the variable but leaves creating the folder to its caller.
 - macOS on Apple Silicon.
 - bash 5 found first on the `PATH` that Claude Code runs under (`brew install bash`). The prefix
   and the guard refuse to run under Apple's bash 3.2.
-- `/usr/bin/jq` and `/usr/bin/curl`, which macOS 15 and later ship. The prefix and the guard run
-  these two by path, never whichever ones a folder on `PATH` offers.
+- `/usr/bin/jq`, `/usr/bin/curl` and `/usr/bin/git`, which macOS 15 and later ship. The sandbox
+  runs these by path, never whichever ones a folder on `PATH` offers.
 
 The installer brings its own Node, pinned and checked against a checksum, and the
 sandbox-runtime version `package-lock.json` pins.
@@ -141,58 +171,61 @@ An update builds the new copy beside the old one and swaps them with a rename. I
 or the update is stopped between the two renames, the old copy is put back. A helper still running
 from the old copy notices that its files changed and gives way at the next call.
 
-The installer writes `claude-settings.json` into the installed copy: the settings that switch
-the sandbox on, with this copy's absolute paths filled in. Claude Code expands nothing in
+The installer writes `claude-settings.json` into the installed copy: the settings that switch the
+sandbox on, with this copy's absolute paths filled in. Claude Code expands nothing in
 `CLAUDE_CODE_SHELL_PREFIX`, `~` and `$HOME` included, so those paths cannot be written by hand
 once for every machine.
 
 ## Switching it on
 
-Add `claude-settings.json` to your Claude Code settings in one of the three ways below. It sets:
+Switching it on and configuring it are separate steps. The settings that switch it on set:
 
 - `env.CLAUDE_CODE_SHELL_PREFIX` to the prefix;
 - `sandbox.enabled: false`, so that Claude Code's own sandbox does not try to start inside this
   one, which macOS refuses;
 - the guard's and the file check's hooks, in exec form, so that they run without the prefix and
   can report one that is broken, and the session hook, as a shell command;
-- `disableAllHooks: false`, so that from a level above a repository's settings, a repository
-  cannot switch the guard and the file check off;
+- `disableAllHooks: false`, so that a lower settings layer cannot switch the guard and the file
+  check off;
 - the ask rules `Bash(dangerouslyDisableSandbox:true)` and `Bash(nosandbox *)`, so that Claude
   Code asks you before either way out of the sandbox, in auto mode too;
-- `Edit` denies on the installed copy and on `~/.config/claude-code-sandbox`. The file check
-  already closes both. The denies keep them closed if the file check is missing, since Claude Code
-  lets a call through when its hook cannot run.
+- an `Edit` deny on the installed copy. The file check already closes it. The deny keeps it closed
+  if the file check is missing, since Claude Code lets a call through when its hook cannot run.
 
-It adds no `allow` rule. In auto mode, Claude Code's classifier still decides every Bash call, as
+They add no `allow` rule. In auto mode, Claude Code's classifier still decides every Bash call, as
 it does without a sandbox. The sandbox only limits what an approved command can reach.
 
-| Way | Who it reaches | A repository's settings can undo it |
+| Way | Who it reaches | What can undo it |
 | --- | --- | --- |
-| [Managed settings](#as-managed-settings) | Every account on the Mac | No |
-| [`--settings`](#with---settings) | The sessions started with it | No (measured) |
-| [User settings](#as-user-settings) | One account | Yes |
+| [`claude-sandbox enable`](#for-one-repository) | Sessions in one repository and its worktrees | Managed settings; a worktree's own `settings.local.json` (not measured) |
+| [`--settings`](#with---settings) | The sessions started with it | Managed settings |
+| [Managed settings](#as-managed-settings) | Every account on the Mac | Nothing |
+| [User settings](#as-user-settings) | One account | A repository's settings |
 
-### As managed settings
+### For one repository
 
 ```sh
-sudo mkdir -p "/Library/Application Support/ClaudeCode/managed-settings.d"
-sudo cp ~/.local/share/claude-code-sandbox/claude-settings.json \
-  "/Library/Application Support/ClaudeCode/managed-settings.d/claude-code-sandbox.json"
+~/.local/share/claude-code-sandbox/bin/claude-sandbox enable ~/Code/my-app
 ```
 
-Managed settings take precedence over every other settings file, so a repository cannot undo
-the sandbox. Per Claude Code's documentation, drop-in files in `managed-settings.d` merge with
-`managed-settings.json`: lists are joined, and nested blocks such as `env` merge key by key. The
-drop-in route is taken from the documentation and has not been measured yet. It reaches every
-account on the Mac.
+`enable` merges the settings above into the repository's `.claude/settings.local.json`, with
+`env.CC_SANDBOX_PROJECT` set to the repository, so that every call of a session there is the
+repository's. Your own entries in the file stay. Make sure git ignores the file, since it names
+this copy's absolute paths.
 
-If your organization delivers server-managed settings from claude.ai, Claude Code takes each key
-from the first managed source that has it, the server's first. `env` is the exception: it is
-merged variable by variable across all managed sources. The prefix then still arrives, but if the
-server's settings carry `hooks`, the guard's hooks may not. Check with whoever administers them,
-or use user settings instead.
+Run it in the main checkout. A session in a worktree of the repository gets the main checkout's
+`settings.local.json` from Claude Code, and with it the main checkout as its project, see
+[Worktrees](#worktrees).
 
-To switch it off, delete the file.
+- `claude-sandbox status [folder]` shows where it is switched on, whether Claude Code trusts the
+  project, which files the configuration comes from, what it opens and closes, and why it
+  refuses, when it does.
+- `claude-sandbox disable [folder]` takes the settings out again and leaves the rest of the file.
+
+Per Claude Code's documentation, `settings.local.json` ranks above the repository's
+`.claude/settings.json`, so the repository's committed settings cannot undo it. A session in a
+worktree also applies the worktree's own `settings.local.json`, and which of the two wins where
+they differ is not measured.
 
 ### With `--settings`
 
@@ -204,6 +237,7 @@ Settings given on the command line rank above a repository's `.claude/settings.j
 `.claude/settings.local.json`, below managed settings only. Measured in `claude -p` sessions whose
 repository set `env.CLAUDE_CODE_SHELL_PREFIX`, `disableAllHooks: true` and `sandbox.enabled: true`,
 once in each of the two files:
+
 - the repository's other settings applied;
 - its commands still ran in this sandbox, through this prefix;
 - the session hook, the guard and the file check ran;
@@ -211,22 +245,45 @@ once in each of the two files:
 
 It takes `disableAllHooks: false` in `claude-settings.json` for the hooks to hold.
 
-It protects only the sessions started with it. A session of the same account started another way,
-such as with `CLAUDE_CONFIG_DIR` set by hand past a wrapper that would add it, runs without the
-sandbox, and nothing says so.
+It switches the sandbox on for every project of the sessions started with it, and a project with
+no configuration of its own is refused unless your user or managed settings configure it. It
+protects only those sessions. A session of the same account started another way, such as with
+`CLAUDE_CONFIG_DIR` set by hand past a wrapper that would add it, runs without the sandbox, and
+nothing says so.
 
 Pass it from whatever starts `claude`: an alias, or a wrapper first on `PATH` for tools that start
 `claude` without a shell, as [claude-code-accounts](https://github.com/Baune8D/claude-code-accounts)
 does, see [Several accounts](#several-accounts). Subcommands take it too: `claude --settings <file>
---version` and `claude --settings <file> mcp list` ran as without it. The file is outside every
-settings layer, so nothing that writes settings files changes it.
+--version` and `claude --settings <file> mcp list` ran as without it. A missing file stops
+`claude`. The file is outside every settings layer, so nothing that writes settings files changes
+it.
 
-To switch it off, stop passing it.
+### As managed settings
+
+```sh
+sudo mkdir -p "/Library/Application Support/ClaudeCode/managed-settings.d"
+sudo cp ~/.local/share/claude-code-sandbox/claude-settings.json \
+  "/Library/Application Support/ClaudeCode/managed-settings.d/claude-code-sandbox.json"
+```
+
+Managed settings take precedence over every other settings file. Per Claude Code's documentation,
+drop-in files in `managed-settings.d` merge with `managed-settings.json`: lists are joined, and
+nested blocks such as `env` merge key by key. The drop-in route is taken from the documentation
+and has not been measured yet. It reaches every account on the Mac, and every project of theirs.
+
+If your organization delivers server-managed settings from claude.ai, Claude Code takes each key
+from the first managed source that has it, the server's first. `env` is the exception: it is
+merged variable by variable across all managed sources. The prefix then still arrives, but if the
+server's settings carry `hooks`, the guard's hooks may not. Check with whoever administers them.
+The sandbox reads its managed layer from the files on disk only, never from the server's settings.
+
+To switch it off, delete the file.
 
 ### As user settings
 
-Merge `claude-settings.json` into `~/.claude/settings.json`. A plain `jq '.[0] * .[1]'` would
-replace your own hook and permission lists rather than add to them. This keeps them:
+Merge `claude-settings.json` into the configuration folder's `settings.json`. A plain
+`jq '.[0] * .[1]'` would replace your own hook and permission lists rather than add to them. This
+keeps them:
 
 ```sh
 cp ~/.claude/settings.json ~/.claude/settings.json.bak
@@ -241,28 +298,13 @@ jq -s '.[0] as $mine | .[1] as $sandbox
 ```
 
 User settings rank below a repository's own `.claude/settings.json` and
-`.claude/settings.local.json`. Per Claude Code's documentation (not measured here), once you trust
-a folder its settings can do three things:
-
-- **Override the prefix.** The guard then refuses every Bash call, so the session stops rather
-  than leaks.
-- **Set `disableAllHooks` along with it.** That turns off the guard as well, and commands run
-  without a sandbox.
-- **Set `sandbox.enabled: true`.** That switches Claude Code's own sandbox on inside this one.
-  What happens then is not measured.
-
-Sandboxed commands can write a checkout's `.claude` folder, so a command can loosen the next
-session this way. That is within what this sandbox does not guard against, see
-[What it protects, and what it does not](#what-it-protects-and-what-it-does-not), but it is easier
-here than with managed settings or `--settings`, where a repository can do none of these. Your `ask` and `deny` rules
-hold either way: Claude Code checks deny and ask rules from every settings file before any allow
-rule.
+`.claude/settings.local.json`. Per Claude Code's documentation (not measured here), a repository's
+settings can then override the prefix, which makes the guard refuse every Bash call, and set
+`disableAllHooks` along with it, which turns the guard off as well, so that commands run without a
+sandbox. Use `enable` or `--settings` where that matters.
 
 A tool that rewrites the file can drop the merged entries. claude-code-accounts' `sync-settings`
-is one: it replaces each list the base settings also have, hooks included, so use `--settings`
-there.
-
-To switch it off, remove the merged keys.
+is one: it replaces each list the base settings also have, hooks included.
 
 ### Several accounts
 
@@ -270,35 +312,35 @@ A session runs under the Claude Code configuration folder `CLAUDE_CONFIG_DIR` na
 `~/.claude`. Tools such as claude-code-accounts set it, so that each folder is one account. The
 sandbox follows the folder of each session:
 
-- **Settings:** the folder's `settings.json` is the developer settings that add to the policy, and
-  a relative path in it starts from the folder.
-- **Claude Code's own files:**
-  - the folder is opened for reading, the shell snapshots Claude Code sources before every Bash
+- **Settings:** the folder's `settings.json` is the user layer, and a relative path in it starts
+  from the folder. Its `.claude.json` is where the sandbox reads which projects Claude Code
+  trusts.
+- **Claude Code's own files**, as Claude Code's own sandbox handles its folder:
+  - the folder is open for reading, the shell snapshots Claude Code sources before every Bash
     call among it;
-  - its `.claude.json`, which holds the account's login, and its `backups` are closed as
-    credential files;
-  - its `settings.json`, `remote-settings.json`, `.claude.json` and `plugins` are closed to writes;
+  - its `.claude.json`, which holds the account's login, `~/.claude.json` and its `backups` are
+    closed as credential files;
+  - its `settings.json`, `remote-settings.json`, `.claude.json` and `plugins`, and
+    `~/.claude.json`, are closed to writes;
   - its `jobs` is open for writing.
 - **`~/.claude`, the default folder,** is another account's under any other folder. It is closed to
   reads, apart from what the folder links into it, directly or in its `skills` folder: an account
   that shares `CLAUDE.md`, `agents` and skills with the default one by links, as claude-code-accounts
   sets one up, keeps them readable, while the default account's transcripts, history and settings
-  stay closed. What the policy says of `~/.claude` it says of the session's folder. In your own
-  settings a path means what it says, so `allowRead: ["~/.claude/commands"]` there opens that part
-  of the default folder again.
+  stay closed. An `allowRead` entry of your own can open part of it again.
 - **The file check:** Claude's tools may write the folder's plans, memory, `CLAUDE.md`, skills,
   agents and commands.
-- **The helper:** each folder has a helper of its own, on a socket named after the folder. Two
-  accounts' sessions neither share settings nor restart each other's proxy, and a helper refuses a
-  call from another folder.
+- **The helpers:** each folder has helpers of its own. Two accounts' sessions share neither
+  settings nor a proxy.
 
-The sandbox takes no settings from a configuration folder that the policy lets sandboxed commands
-write, such as one inside a checkout. A command could have written that folder's `settings.json`,
-and its `excludedCommands` would decide what runs outside the sandbox. Such a session's Bash calls
-and file tools are refused, with the reason.
+The sandbox takes no settings from a configuration folder whose `settings.json` sandboxed commands
+could write, judged both with and without that file's own entries, such as a folder inside a
+checkout. A command could have written that `settings.json`, or the `.claude.json` that says which
+projects are trusted. Such a session's Bash calls and file tools are refused, with the reason.
 
-With claude-code-accounts, pass the settings from its wrapper, and only for the accounts that
-should run sandboxed, in the branch that picks their folder:
+With claude-code-accounts, either run `claude-sandbox enable` in each repository that should run
+sandboxed, or pass `--settings` from its wrapper for the accounts that should, in the branch that
+picks their folder:
 
 ```sh
 case "$CLAUDE_CONFIG_DIR" in
@@ -308,143 +350,171 @@ esac
 exec "$HOME/.local/bin/claude" "$@"
 ```
 
-Never pass it for an account whose managed settings set a `CLAUDE_CODE_SHELL_PREFIX` of their own.
-Managed settings rank above the command line, so that prefix stays while this sandbox's hooks merge
-in, and the guard refuses every Bash call, since the prefix is not the one next to it.
+Never switch it on for an account whose managed settings set a `CLAUDE_CODE_SHELL_PREFIX` of their
+own. Managed settings rank above every other layer, so that prefix stays while this sandbox's hooks
+merge in, and the guard refuses every Bash call, since the prefix is not the one next to it. The
+same happens when two ways switch it on from two installed copies.
 
-Put your own additions to the policy in the account's `settings.json`, under `sandbox`.
-`sync-settings` keeps them as long as the base settings have no `sandbox` block of their own.
+## Configuring it
 
-## The policy
+### Where the configuration comes from
 
-`policy/settings.json` holds what the helper builds the sandbox from, in the shape of Claude
-Code's `sandbox` settings: `filesystem`, `network`, `credentials`, `excludedCommands`,
-`allowAppleEvents` and `enableWeakerNetworkIsolation`. Its `sandbox` block would work in Claude
-Code's own settings with one change, since one key is this sandbox's own:
-`network.deniedLocalPorts`, see [below](#closed-ports-on-localhost).
+The sandbox reads the `sandbox` block of the settings files Claude Code reads, lowest first:
 
-### What the shipped policy allows
+1. **User:** the configuration folder's `settings.json`.
+2. **Project:** the project's `.claude/settings.json`.
+3. **Local:** the project's `.claude/settings.local.json`.
+4. **Managed:** `/Library/Application Support/ClaudeCode/managed-settings.json`, then the files
+   in `managed-settings.d` in alphabetical order.
 
-- **Reading** is closed under `/Users` and `/Volumes` (`denyRead`), and `allowRead` opens again:
-  - the folders code lives in: `~/Code`, `~/Developer`, `~/Projects` and `~/src`;
-  - the caches and toolchains of common tools: npm, Cargo and rustup, Gradle and Maven, Go, .NET
-    and NuGet, pyenv, uv, pip and Poetry, Composer, fnm, nvm, Volta, mise, Bun, rbenv, Xcode and the
-    iOS simulators, Playwright and Cypress;
-  - the configuration git, gh, Docker and SSH need: `~/.gitconfig`, `~/.config/git`'s config,
-    attributes and ignore files, `~/.config/gh`, `~/.docker`, and `~/.ssh/config` and
-    `~/.ssh/known_hosts`, but no private key;
-  - `~/Library/Keychains`, and the session's Claude Code configuration folder, `~/.claude` unless
-    `CLAUDE_CONFIG_DIR` names another, see [Several accounts](#several-accounts).
-- **Writing** is open in the folders code lives in, the tool caches, `/tmp` and the per-user
-  temporary folders. Below the folder a call starts in, the helper also opens what
-  sandbox-runtime closes of its own and developers need, see
-  [Compared with Claude Code's sandbox](#compared-with-claude-codes-sandbox).
-- **Closed whatever else opens them:**
-  - in `credentials.files`, so that no `allowRead` entry opens them:
-    - cloud and cluster credentials: `~/.aws`, `~/.azure`, `~/.config/gcloud` and `~/.kube`;
-    - git credential stores: `~/.git-credentials`, `~/.config/git/credentials` and `~/.netrc`;
-    - publishing credentials that builds do not read: Cargo's `~/.cargo/credentials.toml` and
-      Maven's `~/.m2/settings-security.xml`;
-    - Terraform's `~/.terraform.d`, and shell histories;
-    - Claude Code's login file `~/.claude.json`, and the configuration folder's login file and
-      backups;
-    - JetBrains IDEs' data sources, which can hold database passwords;
-    - the simulators' app data;
-  - in `denyWrite`, configuration that would change what runs outside the sandbox or with whose
-    credentials: Claude Code's settings and plugins, git's and gh's configuration, `~/.ssh`,
-    `~/.npmrc`, Gradle's init scripts and properties, Maven's and NuGet's settings, and Docker's
-    `config.json`;
-  - the credential variables `GH_TOKEN`, `GITHUB_TOKEN`, `NPM_TOKEN`, `HF_TOKEN` and the AWS keys,
-    stripped from every command.
-- **Network** reaches only the listed domains: GitHub, and the package registries of npm, Yarn,
-  PyPI, crates.io, Go, Maven Central, Gradle, NuGet, RubyGems, Packagist and Docker Hub, plus the download
-  hosts of Node, Playwright and Cypress. Unix sockets are open only under `/private/tmp` and to
-  mDNSResponder, the system resolver. No SSH agent is reachable: macOS's own agent listens under
-  `/private/var/run`, and 1Password's in its group container. Git over SSH and commit signing need
-  yours added, see [Adding to it](#adding-to-it).
+It merges them as Claude Code merges its settings: lists from every layer are joined, and for a
+single value the highest layer that sets it wins. A path in a list is read as Claude Code reads
+one: `/` or `//` from the root, `~/` from the home folder, and anything else from the project in
+project, local and managed settings, or from the configuration folder in user settings. So `.` in
+a repository's settings is the repository.
 
-`~/.npmrc` is not opened, since it often holds a publish token. npm then uses the public registry
-and ignores the file. If yours points npm at a private registry, add `~/.npmrc` to `allowRead` in
-your own settings.
+The project's two files count only once Claude Code trusts the project, as its own record in the
+configuration folder's `.claude.json` has it, for the repository's root. You trust a project by
+accepting the trust dialog when you first start Claude Code there. `claude -p` shows no dialog and
+records no trust, yet applies a project's settings regardless (measured on Claude Code 2.1.353).
+Here the sandbox is stricter than Claude Code: a headless run in a repository you never opened in
+an interactive session refuses, and says to open it once.
 
-Some files that can hold secrets stay readable, because their tools read them on every run and
-fail or misbehave without them. They are listed under
-[What it protects, and what it does not](#what-it-protects-and-what-it-does-not).
+Until some layer has a `filesystem.denyRead` entry, the sandbox refuses every command, and the
+file check every file tool, with the reason. `claude-sandbox status` shows what it reads.
 
-Docker's socket is not opened. A command that can reach it can start a container that mounts any
-folder of the host, so opening it gives the sandbox away. If you accept that, add your engine's
-socket to `allowUnixSockets` in your own settings: `~/.orbstack/run/docker.sock` for OrbStack, or
-`~/.docker/run/docker.sock` for Docker Desktop.
+### The keys
 
-### Adding to it
+Claude Code's own `sandbox` keys mean what they mean there:
 
-Add entries in your own settings, the `settings.json` of the session's Claude Code configuration
-folder (`~/.claude/settings.json` unless `CLAUDE_CONFIG_DIR` names another folder), under Claude
-Code's own keys, so that the same file would serve Claude Code's sandbox:
+- `filesystem`: `allowRead`, `allowWrite`, `denyRead`, `denyWrite`;
+- `network`: `allowedDomains`, `deniedDomains`, `allowUnixSockets`, `allowMachLookup`,
+  `allowLocalBinding`;
+- `credentials`: `files` and `envVars`, each entry with mode `deny` or `mask`;
+- `excludedCommands`, `enableWeakerNetworkIsolation`, and `allowAppleEvents`, which counts from
+  user and managed settings only, as in Claude Code.
+
+Three are this sandbox's own. Claude Code ignores keys it does not know (measured on 2.1.353), so
+the same file serves both:
+
+- `network.deniedLocalPorts`: ports on localhost that commands may not reach, see
+  [Closed ports on localhost](#closed-ports-on-localhost);
+- `seatbelt.presets`: what to open beyond sandbox-runtime, by name, see [Presets](#presets);
+- `seatbelt.rules`: Seatbelt rules to append to the profile, see [Raw rules](#raw-rules).
+
+Managed settings can limit what a repository opens, with Claude Code's own locks:
+
+- `network.allowManagedDomainsOnly: true`: only managed settings' `allowedDomains` count;
+- `filesystem.allowManagedReadPathsOnly: true`: only managed settings' `allowRead` counts;
+- either the first lock, or `allowUnsandboxedCommands: false`: the project's two files cannot
+  loosen the sandbox. Their `excludedCommands`, `allowedDomains`, `allowUnixSockets`,
+  `allowMachLookup`, `allowRead`, `allowWrite`, presets and raw rules are left out, and so is a
+  `true` for `allowLocalBinding` or `enableWeakerNetworkIsolation`. Their denies still count.
+
+### A configuration for one repository
+
+`examples/scoped-repository.json` is the smallest configuration that runs a Node project with
+git. As the repository's `.claude/settings.json`, it lets commands read and write the repository
+and nothing else of the home folder, and reach GitHub and npm and nothing else:
 
 ```json
 {
   "sandbox": {
-    "filesystem": { "allowRead": ["~/work"], "allowWrite": ["~/work", "~/.warp/worktrees"] },
-    "network": { "allowedDomains": ["npm.example.com"], "allowUnixSockets": ["~/.orbstack/run/docker.sock"] },
-    "excludedCommands": ["docker compose *"]
+    "filesystem": {
+      "denyRead": ["/Users", "/Volumes"],
+      "allowRead": [".", "~/.gitconfig", "~/.config/git/config", "~/.config/git/ignore",
+        "~/.npm", "~/.local/share/fnm", "~/.local/state/fnm_multishells"],
+      "allowWrite": [".", "/private/tmp", "/tmp", "~/.npm"]
+    },
+    "network": {
+      "allowedDomains": ["github.com", "*.github.com", "*.githubusercontent.com", "registry.npmjs.org"],
+      "allowUnixSockets": ["/private/var/run/mDNSResponder"]
+    },
+    "credentials": {
+      "envVars": [
+        { "mode": "deny", "name": "GH_TOKEN" },
+        { "mode": "deny", "name": "GITHUB_TOKEN" },
+        { "mode": "deny", "name": "NPM_TOKEN" }
+      ]
+    },
+    "seatbelt": { "presets": ["git", "process-signals"] }
   }
 }
 ```
 
-Two additions most setups need:
+Add what your tools read and write as you meet it: a command that hits the sandbox fails with
+`Operation not permitted`, or for the network with a refused connection or HTTP 403. Reading
+outside `/Users` and `/Volumes`, such as the system's own folders and Homebrew's, stays open.
 
-- **Git over SSH.** Add your agent's socket to `allowUnixSockets`: 1Password's is
-  `~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock`, and `echo $SSH_AUTH_SOCK`
-  shows another agent's. Add the public keys your `~/.ssh/config` names as `IdentityFile` to
-  `allowRead`, since ssh reads them to pick the agent's key.
-- **Commit signing with an SSH key file.** Git reads the file `user.signingkey` names, so add it,
-  and its `.pub`, to `allowRead`. That gives sandboxed commands your signing key. Signing through
-  an agent instead keeps the key out of their reach.
+`examples/macos-developer.json` is the other end: a configuration for all of a developer's
+repositories, as user or managed settings. It opens the folders code lives in, the caches and
+toolchains of npm, Cargo, Gradle, Maven, Go, .NET, Python, Composer, Ruby, Xcode, Playwright and
+Cypress, and their registries. It closes the credential files of cloud CLIs, git and publishing
+tools, and names every preset. Copy from it.
 
-Rubygems are an example of a per-setup need: Bundler installs gems into the Ruby's own folder, such
-as `~/.rbenv/versions`, which the policy keeps closed. Add that folder to `allowWrite`, or run
-`bundle config set --local path vendor/bundle` to install them in the checkout.
+### Closed whatever the configuration opens
 
-The helper and the file check append each entry after the policy's, as Claude Code merges the
-lists of its settings layers, and they read paths the way Claude Code reads paths in user
-settings: `/` from the root, `~/` from the home folder, and anything else from the configuration
-folder. A
-filesystem entry counts from the next call. A network entry changes the proxy, so the next call
-starts a new helper.
-
-Three kinds of allow entry are left out: one that names the home folder or a folder above it, such
-as `/` or `/Users`, and a bare `*`. Nothing the policy closes can be opened this way: `allowRead`
-never opens a credential file, `denyWrite` wins over `allowWrite`, and the proxy checks
-`deniedDomains` first.
-
-Only your own settings file adds to the policy. Sandboxed commands can write every checkout's
-`.claude` folder, so a repository's sandbox lists add nothing. A repository's `excludedCommands`
-in its `.claude/settings.json` do count, as they do under Claude Code's own sandbox, since that
-file shows in a diff. Nothing is read from a `.claude/settings.local.json`, which is gitignored
-and which a sandboxed command could write unseen.
-
-### Replacing it
-
-To close something the shipped policy opens, put a whole policy of your own in
-`~/.config/claude-code-sandbox/policy.json`. It replaces the shipped one. Start from a copy of
-`policy/settings.json`. Your settings still add to it.
-
-Neither sandboxed commands nor Claude's file tools can write that folder or the installed copy,
-whatever a policy opens: the helper adds both to every profile's write denies. Both stay readable,
-so that Claude can read the policy when you ask why something is closed. Edit them yourself,
-outside Claude.
+- **The project's settings.** The project's `.claude/settings.json` and
+  `.claude/settings.local.json`, and those of the repository a call starts in, are closed to
+  sandboxed commands and to Claude's file tools, whatever `allowWrite` says. That is what lets a
+  repository configure everything, raw rules included: only you change it. A `git checkout`,
+  `pull` or `rebase` in the sandbox that would change one of them switches all the same, with exit
+  0, and leaves that file as it was, which git then reports as modified. A commit of everything
+  would carry the old settings onto the branch. Run such a command outside the sandbox. The
+  session hook tells the model so.
+- **The installed copy and the helpers' folder**, whose code and sockets decide what the sandbox
+  allows, are closed to writes.
+- **Claude Code's own files** in the configuration folder, see
+  [Several accounts](#several-accounts).
+- **What sandbox-runtime keeps closed of its own** below the folder a call starts in: the shell
+  and ripgrep startup files, `.gitconfig`, and, unless a preset opens them, `.git/hooks`,
+  `.gitmodules`, `.claude/commands` and `agents`, `.mcp.json`, `.idea` and `.vscode`.
 
 ### Read denies and credential files
 
-`denyRead` holds only `/Users` and `/Volumes`. Everything else that must stay closed to reads goes
-in `credentials.files`, because the two lists differ in how far an `allowRead` entry reaches:
+An `allowRead` entry at or inside a `denyRead` entry opens that path again: `~` in `allowRead`
+under a `denyRead` of `/Users` opens the whole home folder. A file in `credentials.files` with
+mode `deny` stays closed whatever `allowRead` says: sandbox-runtime states its deny again after
+every `allowRead` entry, and so does the helper, after the presets and raw rules. So put what must
+stay closed, such as `~/.aws`, in `credentials.files`, and keep `denyRead` for the broad folders,
+such as `/Users`.
 
-- An `allowRead` entry at or inside a `denyRead` entry opens that path again.
-- sandbox-runtime states a credential file's deny again after every `allowRead` entry, so no
-  `allowRead` entry opens it.
+Write denies need no such care: `denyWrite` wins over `allowWrite` wherever they meet. An entry
+means what it says: `*` in `allowedDomains` opens every domain.
 
-Write denies need no such care: `denyWrite` wins over `allowWrite` wherever they meet.
+### Presets
+
+`seatbelt.presets` names what to open beyond sandbox-runtime. None is on unless a layer names it.
+Each was measured against a tool that needed it:
+
+| Preset | Opens | For |
+| --- | --- | --- |
+| `git` | `.git/config` through sandbox-runtime's `allowGitConfig`; `.git/hooks` and `.gitmodules` below the folder a call starts in; creating `.git` | `push -u`; `git init` and `git clone`, which copy sample hooks; clones with submodules |
+| `process-signals` | Signals 0, HUP, INT, KILL and TERM to every process your account may signal | Stopping a dev server an earlier call started |
+| `sysv-semaphores` | System V semaphores | lmdb, and with it Angular's build cache |
+| `sysctl-read` | Every sysctl read | The `sysctl` command, and tools such as JetBrains' inspectcode |
+| `ps` | `/bin/ps`, started outside the sandbox | `ps`, which is setuid root, and macOS runs no setuid program inside a sandbox |
+| `dotnet` | The listings of the home folder and of `~/Library/Application Support`, not what is in them | .NET, which takes `UserProfile` and `LocalApplicationData` to be empty otherwise |
+| `chromium` | Mach service registration for Chromium, Electron, Chrome and Chrome for Testing, Chrome's `SingletonSocket`, and the Mach services they look up | Playwright and Cypress starting a browser |
+| `ide-folders` | `.idea` and `.vscode` below the folder a call starts in | IDE-generated and tracked project files |
+| `claude-folders` | `.claude/commands`, `.claude/agents` and `.mcp.json` below the folder a call starts in; creating `.claude` | A project's commands, agents and MCP servers, and checkouts that carry them |
+
+A preset opens what lies below the folder a call starts in only where `allowWrite` opens that
+folder. Every other signal than those of `process-signals` still reaches only the call's own
+processes: SIGUSR1 opens a Node.js process's inspector, and SIGQUIT can make a JVM open an attach
+socket. A browser started inside the sandbox needs `--no-sandbox`, which Playwright passes itself.
+
+### Raw rules
+
+`seatbelt.rules` takes Seatbelt rules as strings, appended to the profile after the presets':
+
+```json
+{ "sandbox": { "seatbelt": { "rules": ["(allow mach-lookup (global-name \"com.example.agent\"))"] } } }
+```
+
+When the rules change, the helper runs `true` under the new profile once, and refuses every call
+with Seatbelt's error if it fails. The write denies, the credential files and the closed ports are
+stated again after the raw rules, so a raw rule cannot open those.
 
 ### Closed ports on localhost
 
@@ -455,9 +525,41 @@ logs in with your identity. The helper closes each port twice:
 - with a Seatbelt rule, for a command's own connections;
 - with a `deniedDomains` entry for each spelling of loopback (`localhost`, `127.0.0.1`, `[::1]`,
   `0.0.0.0` and `[::]`), for the proxy. The proxy runs outside Seatbelt, and a command can send it
-  a localhost address.
+  a localhost address. The proxy checks `deniedDomains` first, so no `allowedDomains` entry,
+  `localhost` or `*` included, opens them.
 
-Every other port on localhost stays open to commands, through `allowLocalBinding`.
+### Common additions
+
+- **Git over SSH.** Add your agent's socket to `allowUnixSockets`: 1Password's is
+  `~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock`, and `echo $SSH_AUTH_SOCK`
+  shows another agent's. Add the public keys your `~/.ssh/config` names as `IdentityFile` to
+  `allowRead`, since ssh reads them to pick the agent's key.
+- **Commit signing with an SSH key file.** Git reads the file `user.signingkey` names, so add it,
+  and its `.pub`, to `allowRead`. That gives sandboxed commands your signing key. Signing through
+  an agent instead keeps the key out of their reach.
+- **A private npm registry.** npm reads `~/.npmrc`, which often holds a publish token. Without it
+  npm uses the public registry. Add it to `allowRead` only if yours points npm at a private
+  registry.
+- **Rubygems.** Bundler installs gems into the Ruby's own folder, such as `~/.rbenv/versions`. Add
+  that folder to `allowWrite`, or run `bundle config set --local path vendor/bundle` to install
+  them in the checkout.
+- **Docker.** A command that can reach Docker's socket can start a container that mounts any
+  folder of the host, so opening it gives the sandbox away. If you accept that, add your engine's
+  socket to `allowUnixSockets`: `~/.orbstack/run/docker.sock` for OrbStack, or
+  `~/.docker/run/docker.sock` for Docker Desktop.
+
+### Worktrees
+
+Measured on Claude Code 2.1.353, with `claude-sandbox enable` run in the main checkout:
+
+- A session started in a worktree of the repository gets the main checkout's
+  `settings.local.json` from Claude Code, and with it the main checkout as its project. Claude Code
+  also applies the worktree's own `.claude/settings.json` and `settings.local.json`, while the
+  sandbox reads the main checkout's.
+- So `.` in the configuration is the main checkout. A worktree inside it, such as one under
+  `.claude/worktrees` that Claude Code's `EnterWorktree` makes, is covered. A worktree beside it,
+  such as one a terminal or another tool keeps under `~/.warp/worktrees`, is not: add its folder
+  to `allowRead` and `allowWrite`.
 
 ## Leaving the sandbox
 
@@ -475,9 +577,9 @@ Every other port on localhost stays open to commands, through `allowLocalBinding
   `nosandbox` in both, and the ask rule is what keeps Claude's use of it behind a prompt. Anywhere
   but as a call's first word, as in `cd x; nosandbox y`, `nosandbox` is still in the sandbox, so it
   refuses with exit 126 rather than run its arguments there.
-- **`excludedCommands`** in the policy, your settings or a repository's `.claude/settings.json`
-  run a matching simple command outside the sandbox. A command with a glob, a brace, a `~` or a `$`
-  is not simple here, which is stricter than Claude Code.
+- **`excludedCommands`** from any layer run a matching simple command outside the sandbox. A
+  command with a glob, a brace, a `~` or a `$` is not simple here, which is stricter than Claude
+  Code.
 
 Your own `!` commands run in the sandbox too, where Claude Code's sandbox lets them out. The prefix
 cannot tell them apart from Claude's calls.
@@ -489,8 +591,9 @@ cannot tell them apart from Claude's calls.
 would wrap a call in the hook's working directory.
 
 - **Before a Bash or Monitor call**, a failed check refuses the call with exit 2 and the reason.
-- **Before a prompt**, a failed check lets the prompt through and tells both you and Claude why,
-  so that Claude can go on with its other tools.
+- **Before a prompt**, a failed check lets the prompt through and tells both you and Claude why.
+  Claude can go on with its other tools, unless the sandbox is not configured, in which case the
+  file check refuses those too.
 
 Claude Code blocks only on exit 2, so the guard turns any other exit, a crash included, into a
 refusal.
@@ -508,8 +611,8 @@ rewrites hooks or settings on purpose.
 ## The file check
 
 `bin/claude-sandbox-file-check` is a PreToolUse hook on Read, Grep, Glob, Edit, MultiEdit, Write
-and NotebookEdit. It decides from the policy alone, in a process of its own, so it does not depend
-on a running helper. It allows:
+and NotebookEdit. It reads the same settings layers as the helper, in a process of its own, so it
+does not depend on a running helper. It allows:
 
 - Read what a sandboxed command may read;
 - Grep and Glob, a search of a folder that is readable and has nothing closed below it;
@@ -522,7 +625,7 @@ on a running helper. It allows:
 It checks the one absolute path a tool names, as given, and follows the links in it as the kernel
 would. A path that is not absolute, or not in normal form (with `.` or `..` parts), is refused,
 since a `..` after a link lands somewhere other than the same path with the `..` dropped. A call
-it cannot check is refused.
+it cannot check is refused, and so is every call while the sandbox is not configured.
 
 It may refuse more than the sandbox, never less. The one exception is sandbox-runtime's own
 protections below the folder a call starts in, such as `.zshrc`, which it does not repeat because
@@ -536,39 +639,20 @@ the session.
 
 Opened, where Claude Code's sandbox has no key for it:
 
-- **System V semaphores and every sysctl read.** lmdb locks with semaphores, and some tools read
-  sysctls before they start.
-- **Signals that stop a process or check that it is there** (0, HUP, INT, KILL and TERM) to every
-  process your account may signal, so that a command can stop a dev server an earlier call
-  started. Every other signal still reaches only the call's own processes. Among those kept
-  closed: SIGUSR1 opens a Node.js process's inspector, and SIGQUIT can make a JVM open an attach
-  socket.
-- **`/bin/ps`**, which starts outside the sandbox. It is setuid root, and macOS runs no setuid
-  program inside a sandbox. It lives on the sealed system volume and only prints.
-- **The listings of the home folder and of `~/Library/Application Support`**, not what is in them.
-  .NET takes `UserProfile` and `LocalApplicationData` to be empty unless it can read those
-  folders, and builds then fail.
-- **Mach service registration for Chromium, Electron, Chrome and Chrome for Testing**, and Chrome's
-  `SingletonSocket`, so that Playwright and Cypress can start browsers. A browser started inside
-  the sandbox needs `--no-sandbox`, which Playwright passes itself, since macOS does not let a
-  sandbox start inside another one.
-- **Below the folder a call starts in**, when `allowWrite` opens it: `.idea`, `.vscode`,
-  `.mcp.json`, `.claude/commands` and `.claude/agents`, `.git/hooks` and `.gitmodules`, and
-  creating `.claude` and `.git`. sandbox-runtime closes these there of its own. `git init` and
-  `git clone` copy sample hooks and stop without `.git/hooks`, and a clone with submodules stops
-  without `.gitmodules`. The policy's write denies are stated again after these rules, so they stay
-  closed.
+- **What the presets and raw rules open**, when the configuration names them, see
+  [Presets](#presets).
 - **`.git/config`**, through sandbox-runtime's own `allowGitConfig`, which Claude Code does not
-  pass on. git writes it for `push -u`.
-- **The jobs folder of the session's configuration folder**, where Claude Code restarts a background
-  session from.
+  pass on, with the `git` preset.
+- **The jobs folder of the session's configuration folder**, where Claude Code restarts a
+  background session from, always.
 
 Closed, where Claude Code's sandbox leaves it open:
 
-- **The folder a session starts in, unless `allowWrite` opens it.** Claude Code's sandbox writes
-  wherever the session starts. Here a command reads what `allowRead` opens and writes what
-  `allowWrite` opens, wherever the call starts.
-- **A repository's own sandbox lists.** Only your own settings add to the policy.
+- **Everything, until it is configured.** Claude Code's sandbox starts from defaults and writes
+  wherever the session starts. This one refuses until a layer closes reads, and writes only where
+  `allowWrite` opens, wherever a call starts.
+- **The project's settings files**, to commands and to Claude's file tools.
+- **An untrusted project's settings, in `claude -p`.** Claude Code applies them there.
 - **The ports `deniedLocalPorts` names**, to commands and to the proxy alike.
 
 Held to the sandbox, where Claude Code's sandbox leaves them out:
@@ -588,9 +672,9 @@ Not done:
 - **Masked credentials are denied rather than masked.** sandbox-runtime takes a masked
   variable's stand-in from the helper's own environment, which every session shares, and denies a
   masked file only when it exists at the time of the call.
-- **Claude Code's own internals are not closed.** Its sandbox closes some of them, such as
-  `~/.claude/ide` and its daemon folders under `/private/tmp`. Add them to `denyRead` and
-  `denyWrite` if you want them closed.
+- **Claude Code's own internals are not closed**, apart from its login files and backups. Its
+  sandbox closes more of them, such as `~/.claude/ide` and its daemon folders under
+  `/private/tmp`. Add them to `denyRead` and `denyWrite` if you want them closed.
 
 ## What it protects, and what it does not
 
@@ -600,15 +684,22 @@ the access is there. It is not built against prompt injection or an agent that w
 has known ways out:
 
 - **Files that later run outside the sandbox.** A sandboxed command can write git hooks and
-  `.git/config`, npm scripts, a repository's `.claude` settings and hooks, and `.mcp.json`. All of
-  these run outside the sandbox later. With [user settings](#as-user-settings), a repository's
-  settings can also switch the sandbox off for the next session.
+  `.git/config` with the `git` preset, npm scripts, the scripts a repository's `.claude` settings
+  name as hooks, and `.mcp.json` with the `claude-folders` preset. All of these run outside the
+  sandbox later. Only the project's two settings files are closed.
+- **Another checkout's settings.** The settings files closed are the project's and those of the
+  repository a call starts in. A worktree or repository elsewhere that `allowWrite` opens keeps
+  its `.claude/settings.local.json` writable, and with `enable`, Claude Code applies a worktree's
+  own one next to the activation in a session there.
+- **With user settings, the next session.** A repository's settings rank above user settings and
+  can switch the sandbox off, see [As user settings](#as-user-settings).
 - **The environment of your other processes.** sandbox-runtime's profile lets a command read the
   arguments and environment of every process you run, Claude Code's included, through the
   `kern.procargs2` sysctl. A credential variable stripped from commands can still be read there.
 - **Apple Events and Launch Services**, which `allowAppleEvents` opens so that `open` works. A
   command can drive other apps through them.
-- **Secrets in files tools read on every run.** The shipped policy leaves these readable:
+- **Secrets in files tools read on every run.** `examples/macos-developer.json` leaves these
+  readable, since their tools fail or misbehave without them:
   - Gradle's `~/.gradle/gradle.properties`;
   - NuGet's `~/.nuget/NuGet/NuGet.Config`;
   - Maven's `~/.m2/settings.xml`;
@@ -616,8 +707,7 @@ has known ways out:
   - gh's token, which gh keeps in the keychain or in `~/.config/gh/hosts.yml`. gh is meant to work
     in the sandbox, so its token is reachable there.
 
-  If you keep secrets in any of these, move them into `credentials.files` in a policy of your own,
-  see [Replacing it](#replacing-it).
+  If you keep secrets in any of these, close them in `credentials.files`.
 - **Any Unix socket or Mach service you open.** Docker's socket, a terminal multiplexer's control
   socket and the clipboard all reach past the sandbox.
 
@@ -633,11 +723,17 @@ Undocumented behaviour of Claude Code:
 - `CLAUDE_CODE_SESSION_ID` on Bash-tool calls, equal to the hooks' `session_id`.
 - A PreToolUse hook's `tool_input` carrying `dangerouslyDisableSandbox`, and the hook's command
   matching the text the prefix gets. If either breaks, flagged calls stay in the sandbox.
+- The trust record, `projects[<repository root>].hasTrustDialogAccepted` in the configuration
+  folder's `.claude.json`. If it moves, a project's settings stop counting, and the sandbox
+  refuses rather than leaks.
+- Which settings files a session applies: a worktree session gets the main checkout's
+  `settings.local.json`, and unknown keys are ignored.
 
 Internals of sandbox-runtime:
 
 - The profile text that `injectRules` appends to.
 - The read order the file check repeats.
+- `updateConfig`, and its proxy reading the configuration at each connection.
 - `dns.lookup` in its proxy.
 - The line that `lib/patch-sandbox-runtime.ts` patches, which carries upstream's open fix for its
   HTTPS tunnel cutting large downloads short
@@ -672,35 +768,41 @@ The code is TypeScript that Node runs directly, since Node 22.18 and later strip
 
 | File | Purpose |
 | --- | --- |
+| `bin/claude-sandbox` | `enable`, `disable` and `status` |
 | `bin/claude-sandbox-prefix` | `CLAUDE_CODE_SHELL_PREFIX`: asks the helper how to run each Bash-tool call |
 | `bin/claude-sandbox-guard` | The guard's hooks |
 | `bin/claude-sandbox-file-check` | The file check's hook |
 | `bin/nosandbox` | Runs your own `!` command outside the sandbox |
 | `hooks/session-context.sh` | The SessionStart hook |
 | `lib/daemon.ts` | The helper |
-| `lib/policy.ts` | Turns the policy into sandbox-runtime's configuration and Seatbelt rules, and decides the file check |
-| `lib/host.ts` | Reads the policy, your settings, git and resolved paths |
+| `lib/settings.ts` | Validates and merges the settings layers, and reads trust |
+| `lib/presets.ts` | The presets |
+| `lib/policy.ts` | Turns the configuration into sandbox-runtime's configuration and Seatbelt rules, and decides the file check |
+| `lib/host.ts` | Finds and reads the settings files, git and resolved paths |
+| `lib/cli.ts` | `claude-sandbox`, and the settings that switch the sandbox on |
 | `lib/command-text.ts` | Reads the model's command out of Claude Code's string |
 | `lib/decide.ts` | Decides whether a call runs in the sandbox |
 | `lib/file-check.ts` | The file check |
-| `lib/describe.ts` | What the session hook says about the policy |
+| `lib/describe.ts` | What the session hook says about the configuration |
 | `lib/daemon-process.ts` | Starts one helper between callers that start at once |
 | `lib/helper-client.sh` | How the prefix and the guard reach the helper |
 | `lib/patch-sandbox-runtime.ts` | Patches sandbox-runtime's HTTPS tunnel |
-| `policy/settings.json` | The shipped policy |
-| `policy/extra-rules.sb` | Seatbelt rules appended to every profile |
+| `examples/` | Configurations to start from |
 
 The prefix, the guard and the helper honour a few variables for the test suites, which an
 installed copy ignores:
 
 - `CC_SANDBOX_SOCKET` moves the socket.
 - `CC_SANDBOX_DAEMON` names another helper.
-- `CC_SANDBOX_POLICY` names another policy.
 - `CC_SANDBOX_USER_SETTINGS` names another file in place of the configuration folder's
   `settings.json`.
+- `CC_SANDBOX_MANAGED_DIR` names another folder in place of the managed settings folder.
+- `CC_SANDBOX_CLAUDE_JSON` names another file in place of the configuration folder's
+  `.claude.json`.
 
-Two more work everywhere:
+Three more work everywhere:
 
+- `CC_SANDBOX_PROJECT` names the project, as `enable` sets it.
 - `CC_SANDBOX_LOG` names a file the helper logs each decision to.
 - `CC_SANDBOX_IDLE_SECONDS` stops a helper that no call has reached for that long.
 

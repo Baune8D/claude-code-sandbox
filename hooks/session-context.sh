@@ -4,9 +4,9 @@
 # that dangerouslyDisableSandbox takes a call out of one, and a command that fails with
 # "Operation not permitted" would read as a broken machine.
 #
-# Where commands may write, what is closed to reads and where the policy is come from the policy
-# itself, through lib/describe.ts, so the text follows a policy the developer added to or replaced.
-# When that cannot be read, the text names the policy's lists instead of their entries.
+# Where commands may write, what is closed to reads and where the configuration comes from are read
+# from the configuration itself, through lib/describe.ts, so the text follows the developer's
+# settings. When they cannot be read, the text names the lists instead of their entries.
 #
 # It also puts the sandbox's bin folder on PATH, through CLAUDE_ENV_FILE, which Claude Code sources
 # before every Bash call, so that the developer's `! nosandbox <command>` finds it wherever the
@@ -21,7 +21,7 @@ on_path=false
 # A colon would split the folder into two PATH entries.
 [[ -n $bin && $bin != *:* && -f $bin/nosandbox && -x $bin/nosandbox && -n ${CLAUDE_ENV_FILE-} ]] && printf 'export PATH=%q:"$PATH"\n' "$bin" 2> /dev/null >> "$CLAUDE_ENV_FILE" && on_path=true
 
-# The policy as the helper reads it. The node is the helper's, as the prefix finds it.
+# The configuration as the helper reads it. The node is the helper's, as the prefix finds it.
 described=""
 # shellcheck source=SCRIPTDIR/../lib/helper-client.sh disable=SC1091  # the client is checked on its own
 if [[ -n $root ]] && . "$root/lib/helper-client.sh" 2> /dev/null; then
