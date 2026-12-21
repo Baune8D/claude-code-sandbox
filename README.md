@@ -23,9 +23,10 @@ It differs in four ways:
   the filtering proxy, for local servers that take calls without a password, such as an IDE's MCP
   server.
 
-No configuration ships with it. Until your settings close reads, it refuses every command, since
-sandbox-runtime reads everything it is not told to deny. Everything else behaves like Claude
-Code's own sandbox. That includes the network allowlist, the credential denies,
+No configuration ships with it. Without one, a command gets what sandbox-runtime does of its own:
+it reads everything, writes nothing and reaches no network. When no settings layer has a
+`denyRead` entry, the session starts with a warning that commands can read every file your account
+can. Everything else behaves like Claude Code's own sandbox. That includes the network allowlist, the credential denies,
 `excludedCommands`, and the Bash tool's `dangerouslyDisableSandbox` parameter, which runs a call
 outside the sandbox after you approve it.
 
@@ -76,8 +77,9 @@ Three hooks complete it:
   [The file check](#the-file-check).
 - `hooks/session-context.sh`, a SessionStart hook, tells the model about the sandbox, since Claude
   Code's system prompt no longer does with its own sandbox off. It covers where commands may read
-  and write, read from the configuration itself, how a call leaves the sandbox, and why the
-  sandbox refuses, when it does. It also puts `nosandbox` on `PATH` for your own `!` commands.
+  and write, read from the configuration itself, how a call leaves the sandbox, why the sandbox
+  refuses, when it does, and its warnings, which it also shows you as the session starts. It also
+  puts `nosandbox` on `PATH` for your own `!` commands.
 
 ### The project
 
@@ -117,14 +119,13 @@ refuses every call when an `allowUnixSockets` entry would let a command connect 
 command that could plant or reach the socket would decide what runs outside the sandbox. When no
 helper can be reached, the prefix runs nothing and exits 126.
 
-The helper refuses every call, with the reason, in four cases:
+The helper refuses every call, with the reason, in three cases:
 
 - a settings file cannot be read or is not valid JSON;
 - a file's `sandbox` block has a shape the helper cannot read, such as a list of something other
   than strings, or a preset that does not exist;
 - the configuration folder lies where sandboxed commands may write, see
-  [Several accounts](#several-accounts);
-- no settings layer closes reads, see [Configuring it](#configuring-it).
+  [Several accounts](#several-accounts).
 
 It never skips a file it cannot use: skipping a file with read denies in it would open what they
 close.
@@ -219,8 +220,8 @@ Run it in the main checkout. A session in a worktree of the repository gets the 
 [Worktrees](#worktrees).
 
 - `claude-sandbox status [folder]` shows where it is switched on, whether Claude Code trusts the
-  project, which files the configuration comes from, what it opens and closes, and why it
-  refuses, when it does.
+  project, which files the configuration comes from, what it opens and closes, why it refuses,
+  when it does, and its warnings.
 - `claude-sandbox disable [folder]` takes the settings out again and leaves the rest of the file.
 
 Per Claude Code's documentation, `settings.local.json` ranks above the repository's
@@ -246,9 +247,8 @@ once in each of the two files:
 
 It takes `disableAllHooks: false` in `claude-settings.json` for the hooks to hold.
 
-It switches the sandbox on for every project of the sessions started with it, and a project with
-no configuration of its own is refused unless your user or managed settings configure it. It
-protects only those sessions. A session of the same account started another way, such as with
+It switches the sandbox on for every project of the sessions started with it, with your user and
+managed settings and each project's own. It protects only those sessions. A session of the same account started another way, such as with
 `CLAUDE_CONFIG_DIR` set by hand past a wrapper that would add it, runs without the sandbox, and
 nothing says so.
 
@@ -379,12 +379,14 @@ configuration folder's `.claude.json` has it, for the repository's root. You tru
 accepting the trust dialog when you first start Claude Code there. `claude -p` shows no dialog and
 records no trust. Measured on Claude Code 2.1.353, with no record: a `-p` session started at a
 repository's root applied both of its files, and one started in a subfolder applied the root's
-`settings.local.json` but not its `settings.json`. The sandbox counts neither without the record,
-so a headless run in a repository you never opened in an interactive session refuses, and says to
-open it once.
+`settings.local.json` but not its `settings.json`. The sandbox counts neither without the record.
+In a headless run in a repository you never opened in an interactive session, the session starts
+with a warning that the project's settings do not count, and says to open it once.
 
-Until some layer has a `filesystem.denyRead` entry, the sandbox refuses every command, and the
-file check every file tool, with the reason. `claude-sandbox status` shows what it reads.
+When no layer has a `filesystem.denyRead` entry, the sandbox runs all the same, and the session
+starts with a warning that commands can read every file your account can. A configuration that
+only limits writes or the network is a configuration too. `claude-sandbox status` shows what the
+sandbox reads, and the warnings.
 
 ### The keys
 
@@ -598,8 +600,8 @@ would wrap a call in the hook's working directory.
 
 - **Before a Bash or Monitor call**, a failed check refuses the call with exit 2 and the reason.
 - **Before a prompt**, a failed check lets the prompt through and tells both you and Claude why.
-  Claude can go on with its other tools, unless the sandbox is not configured, in which case the
-  file check refuses those too.
+  Claude can go on with its other tools, unless the configuration cannot be used, in which case
+  the file check refuses those too.
 
 Claude Code blocks only on exit 2, so the guard turns any other exit, a crash included, into a
 refusal.
@@ -631,7 +633,7 @@ does not depend on a running helper. It allows:
 It checks the one absolute path a tool names, as given, and follows the links in it as the kernel
 would. A path that is not absolute, or not in normal form (with `.` or `..` parts), is refused,
 since a `..` after a link lands somewhere other than the same path with the `..` dropped. A call
-it cannot check is refused, and so is every call while the sandbox is not configured.
+it cannot check is refused, and so is every call while the configuration cannot be used.
 
 It may refuse more than the sandbox, never less. The one exception is sandbox-runtime's own
 protections below the folder a call starts in, such as `.zshrc`, which it does not repeat because
@@ -654,9 +656,8 @@ Opened, where Claude Code's sandbox has no key for it:
 
 Closed, where Claude Code's sandbox leaves it open:
 
-- **Everything, until it is configured.** Claude Code's sandbox starts from defaults and writes
-  wherever the session starts. This one refuses until a layer closes reads, and writes only where
-  `allowWrite` opens, wherever a call starts.
+- **The folder a session starts in.** Claude Code's sandbox writes wherever the session starts.
+  This one writes only where `allowWrite` opens, wherever a call starts.
 - **The project's settings files**, to commands and to Claude's file tools.
 - **An untrusted project's settings.** Claude Code applied them in a `claude -p` session started
   at the repository's root.
@@ -731,8 +732,10 @@ Undocumented behaviour of Claude Code:
 - A PreToolUse hook's `tool_input` carrying `dangerouslyDisableSandbox`, and the hook's command
   matching the text the prefix gets. If either breaks, flagged calls stay in the sandbox.
 - The trust record, `projects[<repository root>].hasTrustDialogAccepted` in the configuration
-  folder's `.claude.json`. If it moves, a project's settings stop counting, and the sandbox
-  refuses rather than leaks.
+  folder's `.claude.json`. If it moves, a project's settings stop counting, and every session
+  there starts with a warning that they do not.
+- A SessionStart hook's `systemMessage` being shown to you, as Claude Code's documentation says.
+  Not measured: if it is not shown, the model still has the warnings.
 - Which settings files a session applies: a worktree session gets the main checkout's
   `settings.local.json`, and unknown keys are ignored.
 

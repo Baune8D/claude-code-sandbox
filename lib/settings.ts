@@ -6,8 +6,8 @@
 // project's .claude/settings.json and .claude/settings.local.json, which count only once Claude Code
 // trusts the project, and the managed settings files. Lists combine across layers; for a single value
 // the highest layer that sets it wins. No configuration ships with the sandbox: what sandbox-runtime
-// does of its own is the baseline, and the helper refuses to run commands until a layer closes reads,
-// since sandbox-runtime reads everything it is not told to deny.
+// does of its own is the baseline, which reads everything it is not told to deny, and a configuration
+// that closes no reads runs with a warning.
 
 import { dirname, resolve } from 'node:path';
 import type { SandboxSettings } from './policy.ts';
@@ -227,10 +227,11 @@ export function trustedBy(claudeJson: unknown, project: string, toplevel: string
   }
 }
 
-// Why the merged configuration cannot run commands yet, or null: sandbox-runtime reads everything it
-// is not told to deny, so a configuration that closes no reads would let a command read every file,
-// credentials included.
-export function unconfiguredProblem(merged: SandboxSettings): string | null {
+// A warning for a configuration without a denyRead entry, or null. sandbox-runtime reads everything it
+// is not told to deny, so commands can then read every file the account can. That is a configuration
+// all the same, such as one that only limits the network, so the sandbox runs it and says so.
+export function openReadsWarning(merged: SandboxSettings): string | null {
   if ((merged.sandbox?.filesystem?.denyRead ?? []).length > 0) return null;
-  return 'no settings layer closes any reads, so a command could read every file, credentials included: configure sandbox.filesystem.denyRead, as in the README\'s Configuring it';
+  const closed = (merged.sandbox?.credentials?.files ?? []).length > 0;
+  return `the configuration has no denyRead, so sandboxed commands can read every file this account can read, ${closed ? 'apart from the credential files it names' : 'credentials included'}`;
 }

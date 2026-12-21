@@ -86,7 +86,7 @@ try {
   const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
   const project = projectOf(cwd);
   const effective = readSettings(CONFIG_DIR, project);
-  if (effective.problem) refuse(`The sandbox is not configured for ${project}, so Claude's file tools are refused as its commands are: ${effective.problem}`, unchecked);
+  if (effective.problem) refuse(`The sandbox's configuration for ${project} cannot be used, so Claude's file tools are refused as its commands are: ${effective.problem}`, unchecked);
   const toplevel = gitToplevel(cwd);
   const closeWrites = [...new Set([...projectSettingsFiles(project), ...(toplevel ? projectSettingsFiles(toplevel) : [])])];
   // What a command may reach does not depend on the folder it starts in, so the configuration is

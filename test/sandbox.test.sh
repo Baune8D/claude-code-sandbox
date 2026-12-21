@@ -521,20 +521,21 @@ check "nor the suite's helper folder, though the policy opens the folder it is i
 check "nor reach the helper's socket" "exit 7" \
     "$(bash_call "curl -s --max-time 5 --unix-socket $CC_SANDBOX_SOCKET -o /dev/null http://sandbox-helper/wrap; echo exit \$?")"
 
-# Managed settings one level too deep close no reads, and with the repository's settings closing
-# none either, the sandbox refuses until it is configured.
+# Managed settings one level too deep add nothing, and the repository's settings close no reads and
+# open no writes: the sandbox runs its calls all the same, with what sandbox-runtime does of its own,
+# which reads everything and writes nothing it is not told to.
 mkdir -p "$WORK/nested-managed"
 jq '{settings: .}' "$POLICY" > "$WORK/nested-managed/managed-settings.json"
-out=$(CC_SANDBOX_LOG="$WORK/other.log" CC_SANDBOX_MANAGED_DIR="$WORK/nested-managed" CC_SANDBOX_SOCKET="$WORK/nested/daemon.sock" bash_call "touch $WORK/ran-nested"; echo "exit $?")
-check "a configuration that closes no reads refuses the call" "no settings layer closes any reads" "$out"
-check "with exit 126" "exit 126" "$out"
-check "and runs nothing" "absent" "$([[ -e $WORK/ran-nested ]] && echo present || echo absent)"
-out=$(CC_SANDBOX_MANAGED_DIR="$WORK/nested-managed" CC_SANDBOX_SOCKET="$WORK/nested/daemon.sock" guard pre-tool)
-check "the guard refuses as well, with the helper's reason" "no settings layer closes any reads" "$out"
-check "with exit 2, which blocks the call" "exit 2" "$out"
+nested_call() { CC_SANDBOX_LOG="$WORK/other.log" CC_SANDBOX_MANAGED_DIR="$WORK/nested-managed" CC_SANDBOX_SOCKET="$WORK/nested/daemon.sock" bash_call "$1"; }
+out=$(nested_call "$HOME_SENTINEL; touch $WORK/ran-nested"; echo "exit $?")
+check "a configuration that closes no reads still runs the call" "home readable" "$out"
+check "in the sandbox, which writes nothing it does not open" "Operation not permitted" "$out"
+check "so the file is not made" "absent" "$([[ -e $WORK/ran-nested ]] && echo present || echo absent)"
+check "and the guard lets it through" "exit 0" "$(CC_SANDBOX_MANAGED_DIR="$WORK/nested-managed" CC_SANDBOX_SOCKET="$WORK/nested/daemon.sock" guard pre-tool)"
+nested_pid=$(cat "$WORK/nested/daemon.sock.pid" 2>/dev/null)
 cp "$POLICY" "$WORK/nested-managed/managed-settings.json"
-check "and the call after it is configured runs, on a new helper" "home blocked" \
-    "$(CC_SANDBOX_LOG="$WORK/other.log" CC_SANDBOX_MANAGED_DIR="$WORK/nested-managed" CC_SANDBOX_SOCKET="$WORK/nested/daemon.sock" bash_call "$HOME_SENTINEL")"
+check "once the configuration closes reads, the next call is held to it" "home blocked" "$(nested_call "$HOME_SENTINEL")"
+check "on the same helper" "same" "$([[ -n $nested_pid && $(cat "$WORK/nested/daemon.sock.pid" 2>/dev/null) == "$nested_pid" ]] && echo same || echo new)"
 
 mkdir -p "$CLAUDE_TMP/$PROBE/h"
 out=$(CC_SANDBOX_LOG="$WORK/other.log" CC_SANDBOX_SOCKET="$CLAUDE_TMP/$PROBE/h/daemon.sock" bash_call "touch $WORK/ran-public"; echo "exit $?")

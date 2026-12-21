@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import type { SandboxSettings } from '../lib/policy.ts';
 import { PRESET_NAMES } from '../lib/presets.ts';
-import { type Layer, type Scope, layerProblem, mergeLayers, resolvePath, trustedBy, unconfiguredProblem } from '../lib/settings.ts';
+import { type Layer, type Scope, layerProblem, mergeLayers, openReadsWarning, resolvePath, trustedBy } from '../lib/settings.ts';
 
 const HOME = '/Users/dev';
 const bases = { home: HOME, configDir: `${HOME}/.claude-personal`, project: `${HOME}/Code/app` };
@@ -216,15 +216,18 @@ describe('trustedBy', () => {
   });
 });
 
-describe('unconfiguredProblem', () => {
-  it("refuses a configuration that closes no reads, since sandbox-runtime reads everything it is not told to deny", () => {
+describe('openReadsWarning', () => {
+  it('warns of a configuration without a denyRead, since sandbox-runtime reads everything it is not told to deny', () => {
     const empty: SandboxSettings = { sandbox: {} };
-    assert.match(unconfiguredProblem(empty) ?? '', /no settings layer closes any reads/);
-    assert.match(unconfiguredProblem({ sandbox: { filesystem: { allowWrite: ['.'] }, credentials: { files: [{ path: '~/.aws', mode: 'deny' }] } } }) ?? '', /closes any reads/);
+    assert.match(openReadsWarning(empty) ?? '', /no denyRead, so sandboxed commands can read every file this account can read, credentials included/);
   });
 
-  it('accepts one that closes reads somewhere', () => {
-    assert.equal(unconfiguredProblem({ sandbox: { filesystem: { denyRead: ['/Users'] } } }), null);
+  it('names the credential files as still closed, when there are any', () => {
+    assert.match(openReadsWarning({ sandbox: { credentials: { files: [{ path: '~/.aws', mode: 'deny' }] } } }) ?? '', /apart from the credential files it names/);
+  });
+
+  it('says nothing of one that closes reads somewhere', () => {
+    assert.equal(openReadsWarning({ sandbox: { filesystem: { denyRead: ['/Users'] } } }), null);
   });
 });
 
@@ -240,9 +243,9 @@ describe('the examples', () => {
     it(`${name} has a sandbox block the sandbox reads`, () => {
       assert.equal(layerProblem(settings), null);
     });
-    it(`${name} configures the sandbox alone, from a repository's settings`, () => {
+    it(`${name} closes reads alone, from a repository's settings`, () => {
       const merged = mergeLayers([{ scope: 'project', source: name, settings }], bases);
-      assert.equal(unconfiguredProblem(merged), null);
+      assert.equal(openReadsWarning(merged), null);
     });
   }
 });

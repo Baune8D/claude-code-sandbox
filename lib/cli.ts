@@ -141,7 +141,8 @@ function enable(folder: string): void {
   writeJson(file, withActivation(readJson(file), add));
   console.log(`Switched the sandbox on for ${short(project)}, in ${short(file)}.`);
   const effective = readSettings(configDir(), project);
-  if (effective.problem) console.log(`It refuses commands until it is configured: ${effective.problem}.`);
+  if (effective.problem) console.log(`It refuses commands until this is fixed: ${effective.problem}.`);
+  for (const warning of effective.warnings) console.log(`Warning: ${warning}.`);
   console.log('`claude-sandbox status` shows what it reads. A session started before this one keeps running without it.');
 }
 
@@ -182,6 +183,7 @@ function status(folder: string): void {
   line('switched on in', switchedOn.length > 0 ? switchedOn.map(short).join(', ') : '(none found; a --settings file or managed settings may still switch it on)');
   line('read from', effective.sources.length > 0 ? effective.sources.map(s => `${short(s.file)} (${s.scope})`).join(', ') : '(no settings)');
   line('refuses commands', effective.problem ?? 'no');
+  line('warnings', effective.warnings.length > 0 ? effective.warnings.join('; ') : '(none)');
   list('denyRead', sb.filesystem?.denyRead);
   list('allowRead', sb.filesystem?.allowRead);
   list('allowWrite', sb.filesystem?.allowWrite);

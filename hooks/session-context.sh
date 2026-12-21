@@ -36,6 +36,8 @@ list() {
 }
 value() { jq -r --arg f "$1" '.[$f] // empty' <<<"$described" 2> /dev/null; }
 closed=$(list denyRead "the folders the configuration's denyRead lists")
+# The warnings, one to a line, for the model and for the developer.
+warnings=$(jq -r '.warnings // [] | .[]' <<<"$described" 2> /dev/null)
 writable=$(list allowWrite "the paths the configuration's allowWrite lists")
 sources=$(list sources "")
 presets=$(list presets "none")
@@ -43,14 +45,16 @@ project=$(value project)
 jobs=$(value jobs)
 closed_default=$(value closedDefault)
 problem=$(value problem)
-awaiting_trust=$(value awaitingTrust)
+reading="Reading is closed under ${closed}, apart from what the configuration opens again. The credential files it names stay closed whatever else is opened."
+# A configuration that can be used and has no denyRead closes no folder to reads.
+[[ -n $described && -z $problem && -z $(list denyRead "") ]] && reading="Reading is open wherever this account can read, apart from the credential files the configuration names."
 apple_events=$(value appleEvents)
 [[ -n $jobs ]] || jobs="the jobs folder of Claude Code's configuration folder"
 
 context=$(cat <<EOF
 Bash commands in this session run in claude-code-sandbox, a Seatbelt sandbox that takes the place of Claude Code's own: Claude Code's own sandbox is off.
 
-- Reading is closed under ${closed}, apart from what the configuration opens again. The credential files it names stay closed whatever else is opened.
+- ${reading}
 - Writing is open in ${writable}, and in \$TMPDIR and ${jobs}, wherever the session started. What the configuration closes stays closed, and so do the project's .claude/settings.json and .claude/settings.local.json: a git checkout, pull or rebase that would change one leaves it as it was and reports it as modified, so tell the developer rather than commit it. Below the folder a command starts in, sandbox-runtime keeps .git/hooks, .gitmodules, .claude/commands and agents, .mcp.json, .idea, .vscode and the shell startup files closed unless a preset opens them. Presets in effect: ${presets}.
 - Network goes through a proxy that reaches only the domains the configuration lists. Names resolve for any domain, through macOS' resolver rather than the proxy, but a direct connection reaches only localhost, so a client that ignores HTTPS_PROXY reaches nothing else.
 - A command that hits the sandbox fails with "Operation not permitted", or for the network with a refused connection or HTTP 403.
@@ -67,11 +71,8 @@ if [[ -n $closed_default ]]; then
     context+=$'\n\n'"This session runs under its own Claude Code configuration folder, and ${closed_default}, the default one, belongs to another account: it stays closed to reads, apart from what this session's folder links into it, such as shared skills."
 fi
 if [[ -n $problem ]]; then
-    # What the developer does about it: trust the project, or configure the sandbox.
-    remedy="They configure it in ${project}/.claude/settings.json or .claude/settings.local.json, or in their own settings, as the claude-code-sandbox README's Configuring it describes; neither Claude nor a sandboxed command can write those files."
-    [[ $awaiting_trust == true ]] && remedy="The project's settings already configure it: the developer opens the project in an interactive Claude Code session once and accepts the trust dialog, then starts a new session."
     # The refusal leads, ahead of what the sandbox would allow, since nothing runs until it is lifted.
-    context="Bash commands in this session run in claude-code-sandbox, a Seatbelt sandbox that takes the place of Claude Code's own. The sandbox refuses every Bash command and Claude's file tools in this session until it is configured for ${project}: ${problem}. Tell the developer. ${remedy}"$'\n\n'"${context#*$'\n\n'}"
+    context="Bash commands in this session run in claude-code-sandbox, a Seatbelt sandbox that takes the place of Claude Code's own. The sandbox refuses every Bash command and Claude's file tools in this session, since its configuration for ${project} cannot be used: ${problem}. Tell the developer, who fixes it outside the sandbox: neither Claude nor a sandboxed command can write the files that configure it."$'\n\n'"${context#*$'\n\n'}"
 elif [[ -n $sources ]]; then
     context+=$'\n\n'"The sandbox's configuration for ${project} comes from ${sources}, merged as Claude Code merges its settings. When the developer asks why something is closed, read those files rather than guess, and suggest the entry that would open it. Only the developer can change them: neither Claude's file tools nor a sandboxed command may write them."
 fi
@@ -87,4 +88,15 @@ EOF
 else
     context+=$'\n\n'"The developer's own \`!\` commands run in the sandbox too, and this session's start could not give them a way out of it. When the developer has to run something outside the sandbox themselves, such as an interactive login, ask them to run it in a terminal of their own."
 fi
-jq -n --arg context "$context" '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $context}}'
+# Warnings do not stop the sandbox. The developer sees them as the session starts, and so does the model.
+message=""
+if [[ -n $warnings ]]; then
+    context+=$'\n\n'"The developer has been warned about the sandbox's configuration for ${project}:"
+    while IFS= read -r warning; do
+        context+=$'\n'"- ${warning}."
+        message+="${message:+ }${warning^}."
+    done <<<"$warnings"
+    message="claude-code-sandbox: ${message}"
+fi
+jq -n --arg context "$context" --arg message "$message" \
+    '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $context}} + (if $message == "" then {} else {systemMessage: $message} end)'

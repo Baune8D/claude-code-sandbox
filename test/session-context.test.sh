@@ -120,7 +120,7 @@ check "which a session of the default folder is not told" lacks "$CONTEXT" "belo
 # A configuration folder where commands may write is one whose settings a command could have written.
 mkdir -p "$WORK/writable/config"
 IN_WRITABLE=$( (unset CC_SANDBOX_USER_SETTINGS; CLAUDE_CONFIG_DIR="$WORK/writable/config" hook "$WORK/writable-env") | jq -r .hookSpecificOutput.additionalContext)
-check "under a configuration folder where commands may write, it says the sandbox refuses commands, and why" has "$IN_WRITABLE" "refuses every Bash command and Claude's file tools in this session until it is configured for $SHORT_PROJ: the Claude Code configuration folder $WORK/writable/config lies where sandboxed commands may write"
+check "under a configuration folder where commands may write, it says the sandbox refuses commands, and why" has "$IN_WRITABLE" "refuses every Bash command and Claude's file tools in this session, since its configuration for $SHORT_PROJ cannot be used: the Claude Code configuration folder $WORK/writable/config lies where sandboxed commands may write"
 check "and its settings add nothing to the text" has "$IN_WRITABLE" "Writing is open in the paths the configuration's allowWrite lists,"
 check "nor is it described as where the configuration comes from" lacks "$IN_WRITABLE" "comes from"
 
@@ -134,17 +134,23 @@ check "and says the sandbox refuses commands, and why" has "$BROKEN" "$WORK/brok
 # A configuration that closes no reads is one the sandbox refuses, and the hook says so.
 mkdir -p "$WORK/unconfigured"
 UNCONFIGURED=$(CC_SANDBOX_MANAGED_DIR="$WORK/unconfigured" hook "$WORK/unconfigured-env" | jq -r .hookSpecificOutput.additionalContext)
-check "with no layer closing reads, it says the sandbox refuses commands until configured" has "$UNCONFIGURED" "until it is configured for $SHORT_PROJ: no settings layer closes any reads"
-check "and where the developer configures it" has "$UNCONFIGURED" "They configure it in $SHORT_PROJ/.claude/settings.json or .claude/settings.local.json"
-check "the refusal leads the text" has "$(head -n 1 <<<"$UNCONFIGURED")" "The sandbox refuses every Bash command"
-# A project whose own settings would configure it, which Claude Code does not trust yet: trust is
-# what the developer is told to give, not settings they already have.
+check "the refusal leads the text" has "$(head -n 1 <<<"$BROKEN")" "The sandbox refuses every Bash command"
+# A configuration that closes no reads runs, and the hook warns of it, to the model and the developer.
+UNCONFIGURED_OUT=$(CC_SANDBOX_MANAGED_DIR="$WORK/unconfigured" hook "$WORK/unconfigured-env")
+UNCONFIGURED=$(jq -r .hookSpecificOutput.additionalContext <<<"$UNCONFIGURED_OUT")
+check "with no layer closing reads, it does not say the sandbox refuses" lacks "$UNCONFIGURED" "refuses every Bash command"
+check "it says reading is open" has "$UNCONFIGURED" "Reading is open wherever this account can read"
+check "and warns the model" has "$UNCONFIGURED" "- the configuration has no denyRead, so sandboxed commands can read every file this account can read"
+check "and the developer" has "$(jq -r .systemMessage <<<"$UNCONFIGURED_OUT")" "claude-code-sandbox: The configuration has no denyRead"
+check "a configuration that closes reads warns of nothing" lacks "$OUT" "systemMessage"
+# A project whose own settings configure the sandbox, which Claude Code does not trust yet: they do
+# not count, and the developer is told to give the trust.
 mkdir -p "$WORK/proj/.claude"
 printf '{"sandbox": {"filesystem": {"denyRead": ["/Users"]}}}\n' > "$WORK/proj/.claude/settings.json"
 UNTRUSTED=$(CC_SANDBOX_MANAGED_DIR="$WORK/unconfigured" CC_SANDBOX_CLAUDE_JSON="$WORK/no-claude.json" hook "$WORK/untrusted-env" | jq -r .hookSpecificOutput.additionalContext)
-check "with an untrusted project whose settings would configure it, it says the sandbox waits for trust" has "$UNTRUSTED" "Claude Code does not trust $(cd "$WORK/proj" && pwd -P) yet"
-check "and tells the developer to accept the trust dialog" has "$UNTRUSTED" "opens the project in an interactive Claude Code session once and accepts the trust dialog"
-check "rather than to configure what is configured" lacks "$UNTRUSTED" "They configure it in"
+check "with an untrusted project whose settings configure it, it warns that they do not count" has "$UNTRUSTED" "Claude Code does not trust $(cd "$WORK/proj" && pwd -P) yet, so the sandbox does not count $(cd "$WORK/proj" && pwd -P)/.claude/settings.json"
+check "and to accept the trust dialog" has "$UNTRUSTED" "open the project in an interactive Claude Code session once and accept the trust dialog"
+check "and that reading is open meanwhile" has "$UNTRUSTED" "the configuration has no denyRead"
 jq -n --arg p "$(cd "$WORK/proj" && pwd -P)" '{projects: {($p): {hasTrustDialogAccepted: true}}}' > "$WORK/claude.json"
 TRUSTED=$(CC_SANDBOX_MANAGED_DIR="$WORK/unconfigured" CC_SANDBOX_CLAUDE_JSON="$WORK/claude.json" hook "$WORK/trusted-env" | jq -r .hookSpecificOutput.additionalContext)
 check "once trusted, the project's settings configure it" has "$TRUSTED" "comes from $WORK/user-settings.json, $SHORT_PROJ/.claude/settings.json, merged"

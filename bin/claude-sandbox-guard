@@ -39,8 +39,8 @@ mode=${1-}
 # for Claude.
 warn() {
     local rest="Claude Code refuses its Bash commands until it works again, and Claude can go on with its other tools."
-    # An unconfigured sandbox refuses Claude's file tools as well, through the file check.
-    [[ $1 == "the sandbox is not configured for "* ]] && rest="Claude Code refuses its Bash commands and Claude's file tools until it is configured."
+    # A configuration that cannot be used refuses Claude's file tools as well, through the file check.
+    [[ $1 == "the sandbox's configuration for "* ]] && rest="Claude Code refuses its Bash commands and Claude's file tools until it is fixed."
     local text="The sandbox is not working: $1. $rest"
     /usr/bin/jq -cn --arg t "$text" '{systemMessage: $t, hookSpecificOutput: {hookEventName: "UserPromptSubmit", additionalContext: $t}}' 2> /dev/null && return
     text='The sandbox is not working, and its guard could not say why, since /usr/bin/jq failed. Claude Code refuses its Bash commands until it works again, and Claude can go on with its other tools.'

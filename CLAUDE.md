@@ -31,11 +31,13 @@ that work, the work wins, and the README says what was given up.
   `network.deniedLocalPorts`, `seatbelt.presets` and `seatbelt.rules`, which Claude Code ignores.
   Add a key of our own only for what Claude Code's keys cannot say. The README's comparison with
   Claude Code's sandbox lists every difference in behaviour.
-- **No configuration ships with it.** What sandbox-runtime does of its own is the baseline, and
-  everything else comes from the settings layers. The helper and the file check refuse until a
-  layer closes reads (`unconfiguredProblem()`), and refuse on a file they cannot read or use
-  rather than skip it, since sandbox-runtime reads everything it is not told to deny. The examples
-  in `examples/` are documentation, read by nothing but the tests.
+- **No configuration ships with it, and none is required.** What sandbox-runtime does of its own
+  is the baseline, and everything else comes from the settings layers. A configuration without a
+  `denyRead` runs, with a warning at session start (`openReadsWarning()`): one that only limits the
+  network is a configuration too. Warn rather than refuse for what the developer may have chosen.
+  The helper and the file check do refuse on a file they cannot read or use rather than skip it,
+  since a skipped file's denies would be lost. The examples in `examples/` are documentation, read
+  by nothing but the tests.
 - **Keep fixes only this sandbox can express, as presets.** Supporting what Claude Code's sandbox
   cannot is why this one exists. Each preset in `lib/presets.ts` says which public tool needs it,
   and none is on unless a layer names it.

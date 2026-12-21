@@ -3,7 +3,7 @@
 // It logs each request, with its own pid, to FAKE_HELPER_LOG and replies
 // `unsandboxed <shell> -c <command>`, so the call runs as written, and answers every /check with
 // `ok`. FAKE_HELPER_REPLY=refused makes it refuse every call, and FAKE_HELPER_CHECK=refused every
-// check, or =unconfigured every check as an unconfigured sandbox. A check for a tool call registers it, and /seen reports it seen once a /wrap from its
+// check, or =unconfigured every check as a configuration that cannot be used. A check for a tool call registers it, and /seen reports it seen once a /wrap from its
 // session came after it, as the real helper does. FAKE_HELPER_FORGET=1 makes /seen answer
 // unknown, as a helper that restarted does. A file at FAKE_HELPER_RESTART_ONCE makes it reply restart once,
 // deleting the file, and exit, as the real helper does when its code changes.
@@ -42,7 +42,7 @@ const server = createServer((req, res) => {
       unlinkSync(socket);
     } else if (req.url === '/check') {
       const check = process.env.FAKE_HELPER_CHECK;
-      reply = check === 'refused' ? ['refused', 'the fake helper is unhealthy'] : check === 'unconfigured' ? ['refused', 'the sandbox is not configured for /p: no layer'] : ['ok'];
+      reply = check === 'refused' ? ['refused', 'the fake helper is unhealthy'] : check === 'unconfigured' ? ['refused', "the sandbox's configuration for /p cannot be used: /p/.claude/settings.json is not valid JSON"] : ['ok'];
       if (reply[0] === 'ok' && r.toolUseId && r.sessionId) registered.push({ id: r.toolUseId, session: r.sessionId, at: Date.now() });
     } else if (req.url === '/seen') {
       const reg = registered.find(x => x.id === r.toolUseId);

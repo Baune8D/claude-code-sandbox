@@ -270,8 +270,7 @@ check "a settings file that cannot be read refuses every write" "is not valid JS
 check "and every read" "is not valid JSON" "$(POLICY_SETTING="$WORK/broken-managed/managed-settings.json" file_check "$(input Read "$APP/a")")"
 mkdir -p "$WORK/empty-managed"
 out=$(POLICY_SETTING="$WORK/empty-managed/managed-settings.json" file_check "$(input Read "$APP/a")")
-check "a configuration that closes no reads refuses, since every file would be readable" "no settings layer closes any reads" "$out"
-exits "with exit 2" 2 "$out"
+exactly "a configuration that closes no reads lets every read through, as the sandbox does" "exit 0" "$out"
 
 # The project's own settings count once Claude Code's record trusts the project, and neither they
 # nor the settings of the repository the hook runs in can be written by Claude's tools.
@@ -286,7 +285,6 @@ exactly "a trusted one's settings count, its relative paths from its root" "exit
 printf '{"sandbox": {"filesystem": {"denyWrite": ["./locked"]}}}\n' > "$APP/.claude/settings.local.json"
 exits "and so do its settings.local.json's" 2 "$(file_check "$(input Write "$APP/locked/a")")"
 rm -f "$FAKE_HOME/.claude.json" "$APP/.claude/settings.json" "$APP/.claude/settings.local.json"
-exits "with exit 2" 2 "$out"
 
 mkdir -p "$WORK/copy/bin" "$WORK/copy/lib"
 cp "$ROOT/bin/claude-sandbox-file-check" "$WORK/copy/bin/"

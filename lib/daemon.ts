@@ -238,10 +238,10 @@ async function wrap(req: WrapRequest, { dryRun = false } = {}): Promise<string[]
       if (Date.now() - STARTUP_PROBLEM.at > 10_000) return ['restart'];
       return ['refused', `the sandbox could not be set up: ${STARTUP_PROBLEM.message}`];
     }
-    if (effective.problem) return ['refused', `the sandbox is not configured for ${PROJECT}: ${effective.problem}`];
+    if (effective.problem) return ['refused', `the sandbox's configuration for ${PROJECT} cannot be used: ${effective.problem}`];
     return ['restart'];
   }
-  if (effective.problem) return ['refused', `the sandbox is not configured for ${PROJECT}: ${effective.problem}`];
+  if (effective.problem) return ['refused', `the sandbox's configuration for ${PROJECT} cannot be used: ${effective.problem}`];
   const { settings } = effective;
   const session = sessionConfig(settings);
   const key = sessionKey(session);

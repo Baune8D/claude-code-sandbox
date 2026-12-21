@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type GitRepository, type SandboxSettings, configDirOf, configDirProblem } from './policy.ts';
-import { type Layer, type Scope, layerProblem, mergeLayers, trustedBy, unconfiguredProblem } from './settings.ts';
+import { type Layer, type Scope, layerProblem, mergeLayers, openReadsWarning, trustedBy } from './settings.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -81,8 +81,9 @@ export interface Effective {
   sources: { scope: Scope; file: string }[];
   // Whether Claude Code trusts the project, so that its settings count.
   trusted: boolean;
-  // Whether trust is all that keeps the project's own settings from configuring the sandbox.
-  awaitingTrust?: boolean;
+  // What the developer should know about it, which does not stop it: a project whose settings do not
+  // count yet, and reads that nothing closes.
+  warnings: string[];
 }
 
 // The sandbox's configuration for a project of the configuration folder: the user's settings, the
@@ -133,7 +134,7 @@ export function readSettings(dir: string, project: string): Effective {
   }
   for (const file of managedFiles()) add('managed', file);
   const sources = layers.map(layer => ({ scope: layer.scope, file: layer.source }));
-  if (problems.length > 0) return { settings: {}, problem: problems.join('; '), sources, trusted };
+  if (problems.length > 0) return { settings: {}, problem: problems.join('; '), sources, trusted, warnings: [] };
   const bases = { home, configDir: dir, project };
   const settings = mergeLayers(layers, bases);
   // The folder's settings.json must be closed to commands both by the configuration as it stands and
@@ -143,27 +144,31 @@ export function readSettings(dir: string, project: string): Effective {
     bases,
   );
   const dirProblem = configDirProblem(settings, dir, MAC_CHECK()) ?? configDirProblem(withoutOwn, dir, MAC_CHECK());
-  if (dirProblem) return { settings: {}, problem: dirProblem, sources, trusted };
-  let problem = unconfiguredProblem(settings);
-  if (problem && !trusted) {
-    // The project's files as they would count once trusted, read without refusing on them.
-    const waiting = projectSettingsFiles(project).flatMap((file, i): Layer[] => {
-      try {
-        const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
-        return layerProblem(parsed) ? [] : [{ scope: i === 0 ? 'project' : 'local', source: file, settings: parsed }];
-      } catch {
-        return [];
-      }
-    });
-    const awaitingTrust = waiting.length > 0 && unconfiguredProblem(mergeLayers([...layers, ...waiting], bases)) === null;
-    const where = toplevel ?? project;
-    if (awaitingTrust) {
-      problem = `Claude Code does not trust ${where} yet, and the sandbox counts the project's .claude settings, which would configure it, only once it does: open the project in an interactive Claude Code session and accept the trust dialog, since claude -p records no trust`;
-      return { settings, problem, sources, trusted, awaitingTrust };
+  if (dirProblem) return { settings: {}, problem: dirProblem, sources, trusted, warnings: [] };
+  const warnings: string[] = [];
+  if (!trusted) {
+    const waiting = projectSettingsFiles(project).filter(configuresSandbox);
+    if (waiting.length > 0) {
+      warnings.push(
+        `Claude Code does not trust ${toplevel ?? project} yet, so the sandbox does not count ${waiting.join(' or ')}: open the project in an interactive Claude Code session once and accept the trust dialog, since claude -p records no trust`,
+      );
     }
-    problem += `. Claude Code does not trust ${where} yet either, so its .claude settings would not count`;
   }
-  return { settings, problem, sources, trusted };
+  const open = openReadsWarning(settings);
+  if (open) warnings.push(open);
+  return { settings, problem: null, sources, trusted, warnings };
+}
+
+// Whether a settings file has a sandbox block with more in it than the enabled: false that switches
+// Claude Code's own sandbox off.
+function configuresSandbox(file: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    const sandbox = typeof parsed === 'object' && parsed !== null ? (parsed as { sandbox?: unknown }).sandbox : undefined;
+    return typeof sandbox === 'object' && sandbox !== null && Object.keys(sandbox).some(key => key !== 'enabled');
+  } catch {
+    return false;
+  }
 }
 
 // Why the project's settings cannot count because they are reached through a link, or null. The

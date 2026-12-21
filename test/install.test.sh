@@ -99,8 +99,8 @@ check "and creates no socket where they point" "absent" "$([[ -e $WORK/elsewhere
 # home folder lies in the per-user temporary folder, and the sandbox takes no settings from a
 # configuration folder whose settings open that folder for writing.
 mkdir -p "$FAKE_HOME/.claude-other"
-check "a configuration folder without settings refuses, as nothing closes reads" "no settings layer closes any reads" \
-    "$(CLAUDE_CONFIG_DIR="$FAKE_HOME/.claude-other" bash_call 'echo other account')"
+check "a configuration folder without settings runs its calls, with what sandbox-runtime does of its own" "home readable" \
+    "$(CLAUDE_CONFIG_DIR="$FAKE_HOME/.claude-other" bash_call "ls $(printf %q "$REAL_HOME") >/dev/null 2>&1 && echo home readable || echo home blocked")"
 cp "$ROOT/examples/macos-developer.json" "$FAKE_HOME/.claude-other/settings.json"
 check "one whose settings let commands write it is refused" "lies where sandboxed commands may write" \
     "$(CLAUDE_CONFIG_DIR="$FAKE_HOME/.claude-other" bash_call 'echo other account')"
@@ -136,11 +136,13 @@ check "the installed file check keeps Claude's Write out of the copy" "exit 2" "
 check "and out of the project's settings" "exit 2" "$(file_check Write "$WORK/repo/.claude/settings.local.json")"
 check "while it lets a write to the repository through" "exit 0" "$(file_check Write "$WORK/repo/README.md")"
 
-# No configuration ships with the sandbox: without the user's settings it refuses, and their changes
-# count from the next call.
+# No configuration ships with the sandbox: without the user's settings it runs with what
+# sandbox-runtime does of its own, and their changes count from the next call.
 mv "$FAKE_HOME/.claude/settings.json" "$WORK/user-settings.json"
-check "without a configuration that closes reads, the installed copy refuses every call" "no settings layer closes any reads" "$(bash_call 'echo ran')"
-check "and its file check every file tool" "exit 2" "$(file_check Read "$WORK/repo/README.md")"
+check "without a configuration, the installed copy runs a call" "ran" "$(bash_call 'echo ran')"
+check "which writes nothing it is not told to" "Operation not permitted" "$(bash_call 'touch no-settings-probe')"
+check "and its file check lets a read through" "exit 0" "$(file_check Read "$WORK/repo/README.md")"
+check "and refuses a write, as the sandbox does" "exit 2" "$(file_check Write "$WORK/repo/README.md")"
 jq '.sandbox.filesystem.allowWrite -= ["/private/var/folders"]' "$WORK/user-settings.json" > "$FAKE_HOME/.claude/settings.json"
 check "the user's settings configure it from the next call: without the temporary folder, the repository there cannot be written" "Operation not permitted" \
     "$(bash_call 'touch own-settings-probe')"

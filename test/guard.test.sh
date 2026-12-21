@@ -112,7 +112,7 @@ check "telling Claude it can go on with its other tools" "Claude can go on with 
 GROUP=unconfigured
 FAKE_HELPER_CHECK=unconfigured guard pre-tool > /dev/null
 out=$(guard prompt)
-check "an unconfigured sandbox's prompt says the file tools are refused too" "refuses its Bash commands and Claude's file tools until it is configured" "$out"
+check "a prompt under a configuration that cannot be used says the file tools are refused too" "refuses its Bash commands and Claude's file tools until it is fixed" "$out"
 check "and not that Claude can go on with them" "absent" "$([[ $out == *"other tools"* ]] && echo present || echo absent)"
 
 GROUP=broken
