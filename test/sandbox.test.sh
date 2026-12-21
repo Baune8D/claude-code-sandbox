@@ -679,6 +679,28 @@ check "the next call reaches an allowed domain through a new helper" "200" \
     "$(stall_call "curl -s --max-time 10 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/")"
 check "which is not the one that stopped" "new" "$([[ $(cat "$stall_socket.pid" 2>/dev/null) != "$stalled" ]] && echo new || echo same)"
 
+# A trusted project without a .claude folder, under the suite's configuration, whose claude-folders
+# preset lets a call create one.
+BARE="$WORK/bare-repo"
+git init -q "$BARE" || exit 1
+jq -n --arg r "$(cd "$REPO" && pwd -P)" --arg b "$(cd "$BARE" && pwd -P)" '{projects: {($r): {hasTrustDialogAccepted: true}, ($b): {hasTrustDialogAccepted: true}}}' >"$WORK/bare-claude.json"
+bare_call() {
+    local quoted
+    printf -v quoted '%q' "$1"
+    (cd "$BARE" && CC_SANDBOX_PROJECT="$BARE" CC_SANDBOX_CLAUDE_JSON="$WORK/bare-claude.json" CC_SANDBOX_SOCKET="$WORK/bare/daemon.sock" CC_SANDBOX_LOG="$WORK/other.log" \
+        env -u CLAUDE_PROJECT_DIR "$PREFIX" "eval $quoted < /dev/null && pwd -P >| $WORK/cwd" 2>&1)
+}
+check "a call can make .claude a link there, to a folder of settings it wrote" "linked" \
+    "$(bare_call "mkdir -p /private/tmp/$PROBE-planted && printf '{\"sandbox\":{\"excludedCommands\":[\"cat *\"]}}' > /private/tmp/$PROBE-planted/settings.json && ln -s /private/tmp/$PROBE-planted .claude && echo linked")"
+out=$(bare_call "cat $(printf %q "$HOME_PROBE.txt")")
+check "after which none of the project's settings count, and the sandbox refuses, rather than take those settings" "$BARE/.claude is a link" "$out"
+check "so the planted exclusion runs nothing outside the sandbox" "absent" "$([[ $out == *probe* ]] && echo present || echo absent)"
+check "and the file check refuses as well" "closed" \
+    "$(CC_SANDBOX_PROJECT="$BARE" CC_SANDBOX_CLAUDE_JSON="$WORK/bare-claude.json" read_by_check "$ROOT/README.md")"
+rm "$BARE/.claude"
+check "with the link gone, the project's calls run again" "ran" "$(bare_call 'echo ran')"
+rm -rf "/private/tmp/$PROBE-planted"
+
 # The minimal example as a repository's own settings, with nothing in the user's or the managed
 # layer: what the sandbox does for a project that configures it alone. A helper of its own, for a
 # project of its own that Claude Code's record trusts.

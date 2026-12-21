@@ -209,9 +209,11 @@ export function mergeLayers(layers: readonly Layer[], bases: Bases): SandboxSett
 
 // Whether Claude Code trusts the project, as its own record has it: projects[<path>].hasTrustDialogAccepted
 // in the configuration folder's .claude.json, where <path> is the repository's root, or, outside a
-// repository, the folder or one above it. A project's settings count only once it is trusted, as
-// Claude Code applies a project's settings only then, so a repository Claude clones cannot configure
-// the sandbox.
+// repository, the folder or one above it. A project's settings count only once it is trusted, so that
+// the developer has seen Claude Code's trust dialog for it, and a repository Claude clones cannot
+// configure the sandbox. claude -p shows no dialog and records no trust, though it applied a
+// project's settings without a record in a session started at the repository's root (measured on
+// Claude Code 2.1.353).
 export function trustedBy(claudeJson: unknown, project: string, toplevel: string | null): boolean {
   const projects = isObject(claudeJson) && isObject(claudeJson.projects) ? claudeJson.projects : {};
   const accepted = (path: string) => {

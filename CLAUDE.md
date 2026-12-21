@@ -57,10 +57,14 @@ Hold every change against these:
   the presets and raw rules, state a credential file's deny after every `allowRead` entry. The
   examples keep `denyRead` for `/Users` and `/Volumes`.
 - **A repository configures the sandbox in its own `.claude` settings**, which count only once
-  Claude Code's own record trusts the project (`trustedBy()`), since `claude -p` applies them
-  without one. The project's two settings files, and those of the repository a call starts in, are
-  closed to commands and to Claude's file tools whatever a configuration opens (`closeWrites` in
-  `lib/policy.ts`), so only the developer changes what the sandbox allows.
+  Claude Code's own record trusts the project (`trustedBy()`), so that the developer has seen the
+  trust dialog for it. `claude -p` shows none and records none, and applied a project's settings
+  without a record in a session started at the repository's root (measured on 2.1.353). The
+  project's two settings files, and those of the repository a call starts in, are closed to
+  commands and to Claude's file tools whatever a configuration opens (`closeWrites` in
+  `lib/policy.ts`), so only the developer changes what the sandbox allows. The closing is by path,
+  so the project's `.claude` and both files must be real, not links (`linkedProjectSettings()` in
+  `lib/host.ts`).
 - **Where commands may write is the configuration's `allowWrite`.** Nothing is inferred from the
   folder a call starts in.
 - **Writes that later run outside the sandbox are accepted.** A sandboxed command can write hooks,

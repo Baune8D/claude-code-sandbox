@@ -123,9 +123,13 @@ export function readSettings(dir: string, project: string): Effective {
     // No record of trust.
   }
   if (trusted) {
-    const [shared, local] = projectSettingsFiles(project) as [string, string];
-    add('project', shared);
-    add('local', local);
+    const linked = linkedProjectSettings(project);
+    if (linked) problems.push(linked);
+    else {
+      const [shared, local] = projectSettingsFiles(project) as [string, string];
+      add('project', shared);
+      add('local', local);
+    }
   }
   for (const file of managedFiles()) add('managed', file);
   const sources = layers.map(layer => ({ scope: layer.scope, file: layer.source }));
@@ -160,6 +164,24 @@ export function readSettings(dir: string, project: string): Effective {
     problem += `. Claude Code does not trust ${where} yet either, so its .claude settings would not count`;
   }
   return { settings, problem, sources, trusted };
+}
+
+// Why the project's settings cannot count because they are reached through a link, or null. The
+// sandbox closes the two files by their paths, and a link moves what they hold elsewhere: a call
+// whose configuration lets it create .claude, as the claude-folders preset does, can make .claude a
+// link to a folder holding settings it wrote, and a file the developer linked can be written where
+// the link leads. So the folder and both files must be real, or none of the project's settings count.
+function linkedProjectSettings(project: string): string | null {
+  for (const path of [join(project, '.claude'), ...projectSettingsFiles(project)]) {
+    let link = false;
+    try {
+      link = lstatSync(path).isSymbolicLink();
+    } catch {
+      // Missing, which adds nothing.
+    }
+    if (link) return `${path} is a link, which a sandboxed command could have made or could write through, so none of the project's settings count until it is a real ${path.endsWith('.claude') ? 'folder' : 'file'}`;
+  }
+  return null;
 }
 
 // What a configuration folder other than ~/.claude links into ~/.claude, which the sandbox closes

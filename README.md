@@ -147,8 +147,9 @@ sandbox-runtime sets the variable but leaves creating the folder to its caller.
 - macOS on Apple Silicon.
 - bash 5 found first on the `PATH` that Claude Code runs under (`brew install bash`). The prefix
   and the guard refuse to run under Apple's bash 3.2.
-- `/usr/bin/jq`, `/usr/bin/curl` and `/usr/bin/git`, which macOS 15 and later ship. The sandbox
-  runs these by path, never whichever ones a folder on `PATH` offers.
+- `/usr/bin/jq` and `/usr/bin/curl`, which macOS 15 and later ship, and `/usr/bin/git`, which
+  needs the Xcode Command Line Tools (`xcode-select --install`). The sandbox runs these by path,
+  never whichever ones a folder on `PATH` offers.
 
 The installer brings its own Node, pinned and checked against a checksum, and the
 sandbox-runtime version `package-lock.json` pins.
@@ -376,9 +377,11 @@ a repository's settings is the repository.
 The project's two files count only once Claude Code trusts the project, as its own record in the
 configuration folder's `.claude.json` has it, for the repository's root. You trust a project by
 accepting the trust dialog when you first start Claude Code there. `claude -p` shows no dialog and
-records no trust, yet applies a project's settings regardless (measured on Claude Code 2.1.353).
-Here the sandbox is stricter than Claude Code: a headless run in a repository you never opened in
-an interactive session refuses, and says to open it once.
+records no trust. Measured on Claude Code 2.1.353, with no record: a `-p` session started at a
+repository's root applied both of its files, and one started in a subfolder applied the root's
+`settings.local.json` but not its `settings.json`. The sandbox counts neither without the record,
+so a headless run in a repository you never opened in an interactive session refuses, and says to
+open it once.
 
 Until some layer has a `filesystem.denyRead` entry, the sandbox refuses every command, and the
 file check every file tool, with the reason. `claude-sandbox status` shows what it reads.
@@ -457,7 +460,10 @@ tools, and names every preset. Copy from it.
 - **The project's settings.** The project's `.claude/settings.json` and
   `.claude/settings.local.json`, and those of the repository a call starts in, are closed to
   sandboxed commands and to Claude's file tools, whatever `allowWrite` says. That is what lets a
-  repository configure everything, raw rules included: only you change it. A `git checkout`,
+  repository configure everything, raw rules included: only you change it. They must be real files
+  in a real `.claude` folder. If the folder or either file is a link, none of the project's
+  settings count and the sandbox refuses: where a preset lets a call create `.claude`, a call could
+  make it a link to settings it wrote, and a link leads writes past the closed path. A `git checkout`,
   `pull` or `rebase` in the sandbox that would change one of them switches all the same, with exit
   0, and leaves that file as it was, which git then reports as modified. A commit of everything
   would carry the old settings onto the branch. Run such a command outside the sandbox. The
@@ -652,7 +658,8 @@ Closed, where Claude Code's sandbox leaves it open:
   wherever the session starts. This one refuses until a layer closes reads, and writes only where
   `allowWrite` opens, wherever a call starts.
 - **The project's settings files**, to commands and to Claude's file tools.
-- **An untrusted project's settings, in `claude -p`.** Claude Code applies them there.
+- **An untrusted project's settings.** Claude Code applied them in a `claude -p` session started
+  at the repository's root.
 - **The ports `deniedLocalPorts` names**, to commands and to the proxy alike.
 
 Held to the sandbox, where Claude Code's sandbox leaves them out:
