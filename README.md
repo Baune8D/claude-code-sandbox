@@ -307,8 +307,8 @@ Code's own settings with one change, since one key is this sandbox's own:
 - **Reading** is closed under `/Users` and `/Volumes` (`denyRead`), and `allowRead` opens again:
   - the folders code lives in: `~/Code`, `~/Developer`, `~/Projects` and `~/src`;
   - the caches and toolchains of common tools: npm, Cargo and rustup, Gradle and Maven, Go, .NET
-    and NuGet, pyenv, uv, pip and Poetry, fnm, nvm, Volta, mise, Bun, rbenv, Xcode and the iOS
-    simulators, Playwright and Cypress;
+    and NuGet, pyenv, uv, pip and Poetry, Composer, fnm, nvm, Volta, mise, Bun, rbenv, Xcode and the
+    iOS simulators, Playwright and Cypress;
   - the configuration git, gh, Docker and SSH need: `~/.gitconfig`, `~/.config/git`'s config,
     attributes and ignore files, `~/.config/gh`, `~/.docker`, and `~/.ssh/config` and
     `~/.ssh/known_hosts`, but no private key;
@@ -334,7 +334,7 @@ Code's own settings with one change, since one key is this sandbox's own:
   - the credential variables `GH_TOKEN`, `GITHUB_TOKEN`, `NPM_TOKEN`, `HF_TOKEN` and the AWS keys,
     stripped from every command.
 - **Network** reaches only the listed domains: GitHub, and the package registries of npm, Yarn,
-  PyPI, crates.io, Go, Maven Central, Gradle, NuGet, RubyGems and Docker Hub, plus the download
+  PyPI, crates.io, Go, Maven Central, Gradle, NuGet, RubyGems, Packagist and Docker Hub, plus the download
   hosts of Node, Playwright and Cypress. Unix sockets are open only under `/private/tmp`, where
   macOS puts `SSH_AUTH_SOCK`, and to mDNSResponder, the system resolver.
 
