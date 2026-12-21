@@ -73,7 +73,13 @@ Hold every change against these:
 - **The profiles the configuration names are the sandbox's configuration**: closed to writes as
   the settings files are, refused when missing or a link (`readProfile()` in `lib/host.ts`), and
   tried under Seatbelt whenever they change, with a last rule, the sentinel, that shows whether a
-  profile kept the rules after it from applying (`probe()` in `lib/daemon.ts`).
+  profile kept the rules after it from applying, and a write to one of the sandbox's own files that
+  must fail (`probe()` in `lib/daemon.ts`).
+- **After the profiles, the sandbox's own files are closed by every write operation's name**
+  (`ALL_WRITE_OPERATIONS`), since a profile could allow any one by name, **and the folders above
+  them to being moved or replaced**, since a folder moved into place would bring other files to the
+  closed paths. Test a new protection against a profile that opens everything, as `test:sandbox`
+  does.
 - **A repository configures the sandbox in its own `.claude` settings**, which count only once
   Claude Code's own record trusts the project (`trustedBy()`), so that the developer has seen the
   trust dialog for it. `claude -p` shows none and records none, and applied a project's settings

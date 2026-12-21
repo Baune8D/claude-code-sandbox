@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  ALL_WRITE_OPERATIONS,
   WRITE_OPERATIONS,
   buildConfig,
   configDirOf,
@@ -724,9 +725,25 @@ describe('extraRules', () => {
 
   it("closes the sandbox's own files to writes after the profiles, and the helpers' sockets to connections", () => {
     const writes = lines[at("; The sandbox's own files stay closed to writes, whatever the profiles open.") + 1] ?? '';
-    assert.equal(writes, `(deny ${WRITE_OPERATIONS} (subpath "/Users/dev/.claude/settings.json") (subpath "/opt/sandbox"))`);
+    assert.equal(writes, `(deny ${ALL_WRITE_OPERATIONS} (subpath "/Users/dev/.claude/settings.json") (subpath "/opt/sandbox"))`);
     assert.ok(at(writes) > at('(allow ipc-sysv-sem)'), all);
     assert.equal(lines.at(-1), '(deny network-outbound (remote unix-socket (subpath "/Users/dev/.cache/claude-sandbox")))');
+  });
+
+  it('names every write operation for them, since a profile could allow any one by name', () => {
+    for (const op of ['file-write-data', 'file-write-mode', 'file-write-xattr', 'file-link']) assert.ok(ALL_WRITE_OPERATIONS.split(' ').includes(op), op);
+  });
+
+  it('closes the folders above them to being moved aside or replaced, / left out', () => {
+    assert.equal(
+      lines[at('; And the folders above them to being moved aside or replaced.') + 1],
+      '(deny file-write-unlink file-write-create (literal "/Users/dev/.claude") (literal "/Users/dev") (literal "/Users") (literal "/opt"))',
+    );
+  });
+
+  it('writes no rule for the folders when there are none, since a rule without a filter would match everything', () => {
+    const top = extraRules({ protectedWrites: [{ path: '/sandbox', literal: true }] });
+    assert.equal(top.includes('file-write-unlink file-write-create'), false, top);
   });
 
   it("restates none of the configuration's read denies, which sandbox-runtime states after every allowRead", () => {

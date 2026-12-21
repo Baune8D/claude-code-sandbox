@@ -331,8 +331,13 @@ function sandboxed(req: WrapRequest, effective: Pick<Effective, 'settings' | 'pr
 // Why Seatbelt refuses the profile the configuration gives, or null: `true` run under it, in the
 // project's folder.
 // The command the probe runs: /usr/bin/true is denied by the sentinel after every other rule, so
-// it runs only where a profile kept the rules after it from applying.
+// it runs only where a profile kept the rules after it from applying; and the helper's own pid file,
+// one of the sandbox's own files, opened for appending nothing, opens only where a profile got past
+// their protections.
+// A string as one word of a shell command.
+const shellQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const PROBE_MARK = 'claude-code-sandbox: the rules after the profiles did not apply';
+const PROTECTION_MARK = "claude-code-sandbox: a file of the sandbox's own could be written";
 async function probe(effective: Pick<Effective, 'settings' | 'profiles'>): Promise<string | null> {
   const cwd = existsSync(PROJECT) ? PROJECT : '/var/empty';
   let git: GitRepository | null = null;
@@ -341,13 +346,14 @@ async function probe(effective: Pick<Effective, 'settings' | 'profiles'>): Promi
   } catch {
     // The probe needs no repository.
   }
-  const command = `/usr/bin/true 2>/dev/null && echo '${PROBE_MARK}'; exit 0`;
+  const command = `/usr/bin/true 2>/dev/null && echo '${PROBE_MARK}'; : 2>/dev/null >> ${shellQuote(`${SOCKET}.pid`)} && echo "${PROTECTION_MARK}"; exit 0`;
   const reply = await sandboxed({ command, cwd, shell: '/bin/bash', commandText: null }, effective, git, { sentinel: true });
   if (reply[0] !== 'sandboxed') return `the sandbox could not be built: ${reply.slice(1).join(' ')}`;
   const run = spawnSync(reply[1] ?? '/bin/bash', reply.slice(2), { encoding: 'utf8', timeout: 10_000 });
   const named = effective.profiles.map(p => p.path).join(', ');
   if (run.status !== 0) return `Seatbelt refused the sandbox profile${named ? `, with the Seatbelt profiles ${named}` : ''}: ${(run.stderr || run.error?.message || '').trim().slice(0, 300)}`;
-  if (run.stdout.includes(PROBE_MARK)) return `a Seatbelt profile among ${named} keeps the rules after it from applying, the sandbox's own protections among them, as an unterminated comment or string would`;
+  if (run.stdout.includes(PROBE_MARK)) return `a Seatbelt profile among ${named} keeps the rules after it from applying, the sandbox's own protections among them, as one that redefines deny would`;
+  if (run.stdout.includes(PROTECTION_MARK)) return `a Seatbelt profile among ${named} lets a command write the sandbox's own files, with an operation the sandbox does not close by name`;
   return null;
 }
 

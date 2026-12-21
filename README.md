@@ -463,10 +463,13 @@ folder's `seatbelt` folder. Copy from it.
   `.claude/settings.local.json`, and those of the repository a call starts in, are closed to
   sandboxed commands and to Claude's file tools, whatever `allowWrite` says. That is what lets a
   repository configure everything, Seatbelt rules included: only you change it. They must be real
-  files in a real `.claude` folder. If the folder or either file is a link, none of the project's
-  settings count and the sandbox refuses: where a profile lets a call create `.claude`, as
-  `claude-folders.sb` does, a call could make it a link to settings it wrote, and a link leads
-  writes past the closed path. A `git checkout`,
+  files in a real `.claude` folder. The folders above them cannot be moved aside or replaced, and
+  where the project or the repository a call starts in has no `.claude`, a call cannot make one at
+  its root, as a folder moved into place there would bring settings with it. So a sandboxed
+  `git worktree add .claude/worktrees/<name>` needs a `.claude` there already, as every project
+  `claude-sandbox enable` switched on has. If the folder or either file is a link, made by hand,
+  none of the project's settings count and the sandbox refuses: a link leads writes past the
+  closed path. A `git checkout`,
   `pull` or `rebase` in the sandbox that would change one of them switches all the same, with exit
   0, and leaves that file as it was, which git then reports as modified. A commit of everything
   would carry the old settings onto the branch. Run such a command outside the sandbox. The
@@ -519,7 +522,7 @@ that needed it, to copy and change.
 | `dotnet.sb` | The listings of the home folder and of `~/Library/Application Support`, not what is in them | .NET, which takes `UserProfile` and `LocalApplicationData` to be empty otherwise |
 | `chromium.sb` | Mach service registration for Chromium, Electron, Chrome and Chrome for Testing, Chrome's `SingletonSocket`, and the Mach services they look up | Playwright and Cypress starting a browser |
 | `ide-folders.sb` | `.idea` and `.vscode` below the folder a call starts in | IDE-generated and tracked project files |
-| `claude-folders.sb` | `.claude/commands`, `.claude/agents` and `.mcp.json` below the folder a call starts in; creating `.claude` | A project's commands, agents and MCP servers, and checkouts that carry them |
+| `claude-folders.sb` | `.claude/commands`, `.claude/agents` and `.mcp.json` below the folder a call starts in; creating `.claude` below the repository's root | A project's commands, agents and MCP servers, and packages that carry them |
 
 Every other signal than those of `process-signals.sb` still reaches only the call's own processes:
 SIGUSR1 opens a Node.js process's inspector, and SIGQUIT can make a JVM open an attach socket. A
@@ -551,8 +554,8 @@ included, so the examples that open paths below it use `WRITABLE_CWD`.
 2. the configuration's write denies, stated again, see
    [Read denies and credential files](#read-denies-and-credential-files);
 3. the profiles;
-4. the sandbox's own protections: its own files closed to writes, and the helpers' sockets to
-   connections.
+4. the sandbox's own protections: its own files closed to every write operation, by name, the
+   folders above them to being moved aside or replaced, and the helpers' sockets to connections.
 
 Seatbelt applies the last rule that matches, so a profile can open or close anything the settings
 say, but not the sandbox itself. **One rule outranks the order:** a rule that names an operation
@@ -569,7 +572,8 @@ creating a file as sandbox-runtime has it.
 - is rejected by Seatbelt: when a profile changes, the helper runs a command under the new profile
   once, and refuses with Seatbelt's error;
 - keeps the rules after it from applying, as one that redefines `deny` would: that command checks
-  that a last rule, after the sandbox's own protections, still applies.
+  that a last rule, after the sandbox's own protections, still applies;
+- lets a command write one of the sandbox's own files, which that command also tries.
 
 The profiles the configuration names are closed to commands and to Claude's file tools, as the
 project's settings are, and count from a project's settings only once Claude Code trusts it.

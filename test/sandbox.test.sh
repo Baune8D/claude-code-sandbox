@@ -291,9 +291,13 @@ check "a file in the checkout can be written" "wrote" "$(bash_call 'echo x > not
 check "and all of its .claude but the settings files, the folders sandbox-runtime closes included" "wrote" \
     "$(bash_call 'mkdir -p .claude/skills/x .claude/hooks .claude/commands .claude/agents && echo x > .claude/skills/x/SKILL.md && echo x > .claude/hooks/h.sh && echo x > .claude/commands/c.md && echo x > .claude/agents/a.md && echo wrote')"
 BARE="$WORK/bare"
-git init -q "$BARE"
-check "a checkout without .claude can create it, with its commands" "wrote" \
-    "$(bash_call_in "$BARE" 'mkdir -p .claude/commands && echo x > .claude/commands/c.md && echo wrote')"
+git init -q "$BARE" && mkdir -p "$BARE/pkg" || exit 1
+# The root of the repository a call starts in keeps its .claude from being made, as the folder above
+# the settings files the sandbox closes there: a folder moved into place there would bring settings.
+check "a checkout without .claude cannot create one at its root, above the settings files the sandbox closes" "refused" \
+    "$(bash_call_in "$BARE" 'mkdir .claude 2>/dev/null && echo made || echo refused')"
+check "while a folder in it can, with its commands, as claude-folders.sb lets it" "wrote" \
+    "$(bash_call_in "$BARE" 'mkdir -p pkg/.claude/commands && echo x > pkg/.claude/commands/c.md && echo wrote')"
 check "and .mcp.json" "wrote" "$(bash_call 'echo {} > .mcp.json && echo wrote')"
 check "a profile's opening comes after the configuration's denyWrite, so ide-folders.sb opens a file there it closes" "wrote" \
     "$(bash_call 'mkdir -p .vscode && echo x > .vscode/closed.json && echo wrote')"
@@ -308,7 +312,10 @@ check "while a repository below it can be removed whole, its .git and .claude wi
 # A repository with a commit, made outside the sandbox, for a worktree to hang off.
 WORKTREE_HOST="$WORK/worktree-host"
 git init -q "$WORKTREE_HOST" && git -C "$WORKTREE_HOST" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m x
-check "and so can a worktree under .claude/worktrees, by a call started in the checkout" "removed" \
+check "a worktree under .claude/worktrees cannot be made in a checkout without .claude, whose root keeps .claude from being made" "Operation not permitted" \
+    "$(bash_call_in "$WORKTREE_HOST" 'git worktree add -q --detach .claude/worktrees/wt HEAD')"
+mkdir "$WORKTREE_HOST/.claude"
+check "while in one with .claude it can, and be removed, by a call started in the checkout" "removed" \
     "$(bash_call_in "$WORKTREE_HOST" 'git worktree add -q --detach .claude/worktrees/wt HEAD && mkdir .claude/worktrees/wt/.claude && git worktree remove --force .claude/worktrees/wt && test ! -e .claude/worktrees/wt && echo removed')"
 check "the project's .claude/settings.local.json cannot be written" "Operation not permitted" "$(bash_call ': >> .claude/settings.local.json')"
 check "nor its settings.json" "Operation not permitted" "$(bash_call ': >> .claude/settings.json')"
@@ -704,11 +711,16 @@ check "and one on HOME opens what it names" "wrote" "$(profile_call "echo x > $(
 check "the profile itself cannot be written" "Operation not permitted" "$(profile_call ": >> $(printf %q "$PROFILE")")"
 cat >"$PROFILE" <<EOF
 (allow file-write* file-write-create file-write-unlink (subpath "/"))
+(allow file-write-data file-write-mode file-link (subpath "/"))
 (allow network-outbound (remote unix-socket (subpath "${CC_SANDBOX_SOCKET%/*}")))
 (allow network-outbound (remote unix-socket (subpath "$WORK/profile")))
 EOF
 check "a profile that opens everything is read from the next call" "wrote" "$(profile_call "echo x > $(printf %q "$READONLY_PROBE/by-profile") && echo wrote")"
-check "but leaves the project's settings closed" "Operation not permitted" "$(profile_call ': >> .claude/settings.json')"
+check "but leaves the project's settings closed, though it allows writing data by name" "Operation not permitted" "$(profile_call ': >> .claude/settings.json')"
+check "and their folder from being moved aside, for another to take its place" "Operation not permitted" "$(profile_call 'mv .claude .claude-aside')"
+check "and the folders above it" "Operation not permitted" "$(profile_call "mv $(printf %q "$REPO") $(printf %q "$REPO-aside")")"
+check "and the settings from being hard-linked, to be written through the link" "Operation not permitted" "$(profile_call 'ln .claude/settings.json settings-alias')"
+check "and the helpers' folder from being moved aside" "Operation not permitted" "$(profile_call "mv $(printf %q "$WORK/profile") $(printf %q "$WORK/profile-aside")")"
 check "and itself" "Operation not permitted" "$(profile_call ": >> $(printf %q "$PROFILE")")"
 check "and the helpers' sockets" "exit 7" \
     "$(profile_call "curl -s --max-time 5 --unix-socket $WORK/profile/daemon.sock -o /dev/null http://sandbox-helper/wrap; echo exit \$?")"
@@ -735,8 +747,12 @@ bare_call() {
     (cd "$BARE" && CC_SANDBOX_PROJECT="$BARE" CC_SANDBOX_CLAUDE_JSON="$WORK/bare-claude.json" CC_SANDBOX_SOCKET="$WORK/bare/daemon.sock" CC_SANDBOX_LOG="$WORK/other.log" \
         env -u CLAUDE_PROJECT_DIR "$PREFIX" "eval $quoted < /dev/null && pwd -P >| $WORK/cwd" 2>&1)
 }
-check "a call can make .claude a link there, to a folder of settings it wrote" "linked" \
-    "$(bare_call "mkdir -p /private/tmp/$PROBE-planted && printf '{\"sandbox\":{\"excludedCommands\":[\"cat *\"]}}' > /private/tmp/$PROBE-planted/settings.json && ln -s /private/tmp/$PROBE-planted .claude && echo linked")"
+mkdir -p "/private/tmp/$PROBE-planted" && printf '{"sandbox":{"excludedCommands":["cat *"]}}' >"/private/tmp/$PROBE-planted/settings.json" || exit 1
+check "a call cannot make .claude a link there, to a folder of settings it wrote" "refused" \
+    "$(bare_call "ln -s /private/tmp/$PROBE-planted .claude 2>/dev/null && echo linked || echo refused")"
+check "nor move that folder into place" "refused" "$(bare_call "mv /private/tmp/$PROBE-planted .claude 2>/dev/null && echo moved || echo refused")"
+# A link made where the sandbox does not reach, as by hand.
+ln -s "/private/tmp/$PROBE-planted" "$BARE/.claude"
 out=$(bare_call "cat $(printf %q "$HOME_PROBE.txt")")
 check "after which none of the project's settings count, and the sandbox refuses, rather than take those settings" "$BARE/.claude is a link" "$out"
 check "so the planted exclusion runs nothing outside the sandbox" "absent" "$([[ $out == *probe* ]] && echo present || echo absent)"

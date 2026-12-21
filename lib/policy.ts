@@ -87,6 +87,20 @@ export const LOOPBACK_SPELLINGS: readonly string[] = ['localhost', '127.0.0.1', 
 // later file-write* rule does not override those, so an override names all three operations.
 export const WRITE_OPERATIONS = 'file-write* file-write-create file-write-unlink';
 
+// Every operation that changes a file, each by name: a rule naming an operation outranks one naming
+// a wildcard of it, so the sandbox's own files are closed with all of them, after the profiles,
+// which could allow any one by name.
+export const ALL_WRITE_OPERATIONS =
+  'file-write* file-write-acl file-write-create file-write-data file-write-flags file-write-mode file-write-owner file-write-setugid file-write-times file-write-unlink file-write-xattr file-link';
+
+// The folders above path, / left out: moving one aside and another into its place would put other
+// files at the paths below it.
+const foldersAbove = (path: string): string[] => {
+  const out: string[] = [];
+  for (let dir = dirname(path); dir !== '/' && dir !== dirname(dir); dir = dirname(dir)) out.push(dir);
+  return out;
+};
+
 export const expandHome = (p: string, home: string): string => p.replace(/^~(?=\/|$)/, () => home);
 
 // The paths a permission rule list names for one tool: `Read(~/.aws/**)` gives `~/.aws`, and
@@ -445,10 +459,11 @@ function globSource(pattern: string): string {
 // What the sandbox appends to sandbox-runtime's profile, in this order: the closed ports and the
 // configuration's write denies, which sandbox-runtime's own rules would let a file be created
 // against; the configuration's Seatbelt profiles, after the variables they may use; and the
-// sandbox's own files, closed to writes, and the helpers' sockets, closed to connections. Seatbelt
-// applies the last rule that matches, and one that names an operation before one that names a
-// wildcard of it, so the denies name every write operation, and a profile can open or close
-// anything else, but not the sandbox itself. With
+// sandbox's own files, closed to every write operation, the folders above them to being moved or
+// replaced, and the helpers' sockets to connections. Seatbelt applies the last rule that matches,
+// and one that names an operation before one that names a wildcard of it, so the denies name the
+// operations they close, and a profile can open or close anything else, but not the sandbox
+// itself. With
 // sentinel, a last rule denies running /usr/bin/true, so that a probe can tell whether a profile
 // kept the rules after it from applying, as an unterminated comment would.
 export function extraRules({
@@ -468,6 +483,8 @@ export function extraRules({
   helperFolders?: readonly string[];
   sentinel?: boolean;
 }): string {
+  // A rule with no filter would match everything, so the folders' rule needs one.
+  const folders = [...new Set(protectedWrites.flatMap(entry => foldersAbove(typeof entry === 'string' ? entry : entry.path)))];
   return [
     ...(closedPorts.length > 0
       ? [
@@ -485,7 +502,13 @@ export function extraRules({
           ...profiles.flatMap(profile => [`; ${profile.path.replace(/\n/g, ' ')}`, profile.text, '']),
         ]
       : []),
-    ...(protectedWrites.length > 0 ? ["; The sandbox's own files stay closed to writes, whatever the profiles open.", `(deny ${WRITE_OPERATIONS} ${protectedWrites.map(denyFilter).join(' ')})`] : []),
+    ...(protectedWrites.length > 0
+      ? [
+          "; The sandbox's own files stay closed to writes, whatever the profiles open.",
+          `(deny ${ALL_WRITE_OPERATIONS} ${protectedWrites.map(denyFilter).join(' ')})`,
+        ]
+      : []),
+    ...(folders.length > 0 ? ['; And the folders above them to being moved aside or replaced.', `(deny file-write-unlink file-write-create ${folders.map(dir => `(literal ${JSON.stringify(dir)})`).join(' ')})`] : []),
     ...(helperFolders.length > 0
       ? ["; And the helpers' sockets to connections.", `(deny network-outbound ${helperFolders.map(folder => `(remote unix-socket (subpath ${JSON.stringify(folder)}))`).join(' ')})`]
       : []),
