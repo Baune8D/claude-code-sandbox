@@ -13,11 +13,9 @@
 
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
 import {
   configDir,
   gitToplevel,
-  linkedIntoDefault,
   message,
   projectOf,
   projectSettingsFiles,
@@ -37,20 +35,6 @@ function refuse(reason: string, instead: string): never {
   process.stderr.write(`${reason}. ${instead}\n`);
   process.exit(2);
 }
-
-// Claude Code's own folders, which commands only read: the plans, and auto memory, where a
-// repository's worktrees and subfolders share one memory folder that is not the one beside the
-// session's transcript and that nothing in the hook's input names, so every project's is open. And the developer's own setup,
-// which they edit with Claude: the user CLAUDE.md, skills, agents and commands. Claude Code's
-// settings and plugins are not among them, and the sandbox closes them to writes anyway.
-const OWN_FOLDERS = [
-  join(CONFIG_DIR, 'plans'),
-  join(CONFIG_DIR, 'projects', '*', 'memory'),
-  join(CONFIG_DIR, 'CLAUDE.md'),
-  join(CONFIG_DIR, 'skills'),
-  join(CONFIG_DIR, 'agents'),
-  join(CONFIG_DIR, 'commands'),
-];
 
 // The tools the check is for, whether each reads, searches or writes, and the field that names its
 // path. A search without one searches the session's folder. Another tool the hook's matcher
@@ -98,7 +82,6 @@ try {
     protect: protectedPaths(),
     closeWrites,
     configDir: CONFIG_DIR,
-    linked: linkedIntoDefault(CONFIG_DIR),
   });
   // Entries and the path with their folders' own letter case. The path and a deny follow every
   // link in them, and an allow every link but one to a folder above it, which would widen it.
@@ -108,7 +91,7 @@ try {
       ? readRefusal(built, path, check)
       : tool.access === 'search'
         ? searchRefusal(built, path, check)
-        : writeRefusal(built, path, { ...check, ownFolders: OWN_FOLDERS });
+        : writeRefusal(built, path, check);
   const verb = tool.access === 'write' ? 'write' : 'read';
   if (reason) refuse(`The sandbox keeps Claude's file tools to what sandboxed commands may ${verb}, and ${reason}`, instead);
 } catch (e) {

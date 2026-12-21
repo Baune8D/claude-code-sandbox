@@ -316,21 +316,14 @@ sandbox follows the folder of each session:
 - **Settings:** the folder's `settings.json` is the user layer, and a relative path in it starts
   from the folder. Its `.claude.json` is where the sandbox reads which projects Claude Code
   trusts.
-- **Claude Code's own files**, as Claude Code's own sandbox handles its folder:
-  - the folder is open for reading, the shell snapshots Claude Code sources before every Bash
-    call among it;
-  - its `.claude.json`, which holds the account's login, `~/.claude.json` and its `backups` are
-    closed as credential files;
-  - its `settings.json`, `remote-settings.json`, `.claude.json` and `plugins`, and
-    `~/.claude.json`, are closed to writes;
-  - its `jobs` is open for writing.
-- **`~/.claude`, the default folder,** is another account's under any other folder. It is closed to
-  reads, apart from what the folder links into it, directly or in its `skills` folder: an account
-  that shares `CLAUDE.md`, `agents` and skills with the default one by links, as claude-code-accounts
-  sets one up, keeps them readable, while the default account's transcripts, history and settings
-  stay closed. An `allowRead` entry of your own can open part of it again.
-- **The file check:** Claude's tools may write the folder's plans, memory, `CLAUDE.md`, skills,
-  agents and commands.
+- **The files that decide what the sandbox does** are closed to writes: the folder's
+  `settings.json`; its `remote-settings.json`, the server's settings, which Claude Code ranks above
+  the files that switch the sandbox on; and its `.claude.json`, and `~/.claude.json`, where Claude
+  Code records which projects it trusts.
+- **Nothing else of it** is opened or closed by the sandbox: what commands and Claude's file tools
+  may do with the folder, and with `~/.claude` under another folder, is the configuration's. See
+  [Claude Code's configuration folder](#claude-codes-configuration-folder) for what Claude Code
+  itself needs there.
 - **The helpers:** each folder has helpers of its own. Two accounts' sessions share neither
   settings nor a proxy.
 
@@ -452,10 +445,11 @@ Add what your tools read and write as you meet it: a command that hits the sandb
 outside `/Users` and `/Volumes`, such as the system's own folders and Homebrew's, stays open.
 
 `examples/macos-developer.json` is the other end: a configuration for all of a developer's
-repositories, as user or managed settings. It opens the folders code lives in, the caches and
+repositories, as user settings, where its `.` entries are the configuration folder. It opens the
+folders code lives in, what Claude Code needs of its configuration folder, the caches and
 toolchains of npm, Cargo, Gradle, Maven, Go, .NET, Python, Composer, Ruby, Xcode, Playwright and
-Cypress, and their registries. It closes the credential files of cloud CLIs, git and publishing
-tools, and names every preset. Copy from it.
+Cypress, and their registries. It closes Claude Code's login files and the credential files of
+cloud CLIs, git and publishing tools, and names every preset. Copy from it.
 
 ### Closed whatever the configuration opens
 
@@ -472,7 +466,8 @@ tools, and names every preset. Copy from it.
   session hook tells the model so.
 - **The installed copy and the helpers' folder**, whose code and sockets decide what the sandbox
   allows, are closed to writes.
-- **Claude Code's own files** in the configuration folder, see
+- **The files in the configuration folder that decide what the sandbox does**: its
+  `settings.json`, `remote-settings.json` and `.claude.json`, see
   [Several accounts](#several-accounts).
 - **What sandbox-runtime keeps closed of its own** below the folder a call starts in: the shell
   and ripgrep startup files, `.gitconfig`, and, unless a preset opens them, `.git/hooks`,
@@ -556,6 +551,41 @@ logs in with your identity. The helper closes each port twice:
   socket to `allowUnixSockets`: `~/.orbstack/run/docker.sock` for OrbStack, or
   `~/.docker/run/docker.sock` for Docker Desktop.
 
+### Claude Code's configuration folder
+
+The sandbox opens none of the configuration folder and closes only the files that decide what it
+does. A configuration that closes the home folder, as both examples do, closes Claude Code's own
+files with it, so open what you use, in your user settings, where a path starts at the folder:
+
+```json
+{
+  "sandbox": {
+    "filesystem": { "allowRead": ["."], "allowWrite": ["./jobs", "./plans"] },
+    "credentials": {
+      "files": [
+        { "mode": "deny", "path": "./.claude.json" },
+        { "mode": "deny", "path": "./backups" },
+        { "mode": "deny", "path": "~/.claude.json" }
+      ]
+    }
+  }
+}
+```
+
+- **`.`, read:** Claude Code sources a shell snapshot from the folder before every Bash call.
+- **`./jobs`, written:** where Claude Code restarts a background session from.
+- **`./plans`, written:** the plans Claude writes in plan mode.
+- **The login file and backups, closed:** `.claude.json` holds the account's login, and
+  `~/.claude.json` the default folder's.
+- **Auto memory** lies in `projects/<project>/memory`, beside the transcripts. sandbox-runtime
+  matches a pattern in `allowWrite` exactly, so `./projects/*/memory/**` opens only the folders,
+  and Claude can write memory only where `./projects` is open, transcripts included.
+- **Links:** Seatbelt matches the path a link leads to, so opening the folder opens no link's
+  target. An account of claude-code-accounts that shares `CLAUDE.md`, `agents` and skills with
+  `~/.claude` by links needs those targets in `allowRead`. To keep the default account's
+  transcripts and history from it, close `~/.claude` in `credentials.files` and open only the
+  targets.
+
 ### Worktrees
 
 Measured on Claude Code 2.1.353, with `claude-sandbox enable` run in the main checkout:
@@ -624,11 +654,9 @@ does not depend on a running helper. It allows:
 
 - Read what a sandboxed command may read;
 - Grep and Glob, a search of a folder that is readable and has nothing closed below it;
-- Edit, Write and NotebookEdit what a sandboxed command may write, plus Claude Code's own folders,
-  which commands only read: in the session's configuration folder, the plans, every project's auto
-  memory, `CLAUDE.md`, and `skills`, `agents` and `commands`. Through a link there into
-  `~/.claude`, as an account shares `CLAUDE.md` and `agents` with the default one, that is the
-  linked file in `~/.claude`.
+- Edit, Write and NotebookEdit what a sandboxed command may write. Claude Code's own folders get
+  nothing more: plans and memory are written where the configuration opens them, see
+  [Claude Code's configuration folder](#claude-codes-configuration-folder).
 
 It checks the one absolute path a tool names, as given, and follows the links in it as the kernel
 would. A path that is not absolute, or not in normal form (with `.` or `..` parts), is refused,
@@ -651,8 +679,6 @@ Opened, where Claude Code's sandbox has no key for it:
   [Presets](#presets).
 - **`.git/config`**, through sandbox-runtime's own `allowGitConfig`, which Claude Code does not
   pass on, with the `git` preset.
-- **The jobs folder of the session's configuration folder**, where Claude Code restarts a
-  background session from, always.
 
 Closed, where Claude Code's sandbox leaves it open:
 
@@ -680,9 +706,10 @@ Not done:
 - **Masked credentials are denied rather than masked.** sandbox-runtime takes a masked
   variable's stand-in from the helper's own environment, which every session shares, and denies a
   masked file only when it exists at the time of the call.
-- **Claude Code's own internals are not closed**, apart from its login files and backups. Its
-  sandbox closes more of them, such as `~/.claude/ide` and its daemon folders under
-  `/private/tmp`. Add them to `denyRead` and `denyWrite` if you want them closed.
+- **Claude Code's own internals are neither opened nor closed.** Its sandbox closes some of them,
+  such as `~/.claude/ide` and its daemon folders under `/private/tmp`, and opens what Claude Code
+  needs. Add what you want to `denyRead`, `denyWrite` or `credentials.files`, and see
+  [Claude Code's configuration folder](#claude-codes-configuration-folder) for what to open.
 
 ## What it protects, and what it does not
 

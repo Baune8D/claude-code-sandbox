@@ -21,12 +21,6 @@ import type { SandboxSettings } from '../lib/policy.ts';
 import { PRESETS } from '../lib/presets.ts';
 
 const HOME = '/Users/dev';
-// What every configuration adds to the credential files for the default configuration folder.
-const CLAUDE_DENIES = [
-  { mode: 'deny' as const, path: `${HOME}/.claude/.claude.json` },
-  { mode: 'deny' as const, path: `${HOME}/.claude.json` },
-  { mode: 'deny' as const, path: `${HOME}/.claude/backups` },
-];
 
 const POLICY = {
   permissions: {
@@ -121,22 +115,19 @@ describe('buildConfig', () => {
     assert.deepEqual(build().config.filesystem.denyRead, ['/Users', '/Volumes', '~/.aws', '~/.claude.json']);
   });
 
-  it('keeps the read allowances as they are, and opens the configuration folder after them', () => {
-    assert.deepEqual(build().config.filesystem.allowRead, ['~/Code', '~/.claude', { path: `${HOME}/.claude`, literal: true }]);
+  it('keeps the read allowances as they are, adding none', () => {
+    assert.deepEqual(build().config.filesystem.allowRead, ['~/Code', '~/.claude']);
   });
 
-  it('writes in what allowWrite names and ~/.claude/jobs, and not in the folder a call starts in', () => {
-    assert.deepEqual(paths(build().config.filesystem.allowWrite), ['/tmp', '~/.npm', '~/Code', `${HOME}/.claude/jobs`]);
-    assert.deepEqual(paths(build(POLICY, `${HOME}/.claude/plans`).config.filesystem.allowWrite), ['/tmp', '~/.npm', '~/Code', `${HOME}/.claude/jobs`]);
+  it('writes in what allowWrite names, and not in the folder a call starts in', () => {
+    assert.deepEqual(paths(build().config.filesystem.allowWrite), ['/tmp', '~/.npm', '~/Code']);
+    assert.deepEqual(paths(build(POLICY, `${HOME}/.claude/plans`).config.filesystem.allowWrite), ['/tmp', '~/.npm', '~/Code']);
   });
 
   it('names the folders it adds as literal paths, and leaves the policy\'s own as written', () => {
     const allowWrite = buildConfig(POLICY, { cwd: '/tmp/x', home: HOME, tmpDir: '/private/tmp/cc-sandbox-501' }).config.filesystem.allowWrite;
     assert.deepEqual(allowWrite.slice(0, 3), ['/tmp', '~/.npm', '~/Code']);
-    assert.deepEqual(allowWrite.slice(3), [
-      { path: `${HOME}/.claude/jobs`, literal: true },
-      { path: '/private/tmp/cc-sandbox-501', literal: true },
-    ]);
+    assert.deepEqual(allowWrite.slice(3), [{ path: '/private/tmp/cc-sandbox-501', literal: true }]);
   });
 
   it('opens what sandbox-runtime closes below the folder a call starts in, when allowWrite opens it', () => {
@@ -150,9 +141,8 @@ describe('buildConfig', () => {
     assert.deepEqual(build(POLICY, `${HOME}/Codex`).openRoots, []);
   });
 
-  it('counts ~/.claude/jobs and the TMPDIR as writable', () => {
+  it('counts the TMPDIR as writable', () => {
     const tmpDir = '/private/tmp/cc-sandbox-501';
-    assert.deepEqual(buildConfig(POLICY, { cwd: `${HOME}/.claude/jobs/j1`, home: HOME }).openRoots, [`${HOME}/.claude/jobs/j1`]);
     assert.deepEqual(buildConfig(POLICY, { cwd: `${tmpDir}/x`, home: HOME, tmpDir }).openRoots, [`${tmpDir}/x`]);
   });
 
@@ -206,7 +196,7 @@ describe('buildConfig', () => {
   });
 
   it('hands the credential files on, home expanded, to be stated again after every rule', () => {
-    assert.deepEqual(build().readDenies, [`${HOME}/.aws`, ...CLAUDE_DENIES.map(d => d.path)]);
+    assert.deepEqual(build().readDenies, [`${HOME}/.aws`]);
   });
 
   it('keeps no git file closed of its own', () => {
@@ -215,7 +205,7 @@ describe('buildConfig', () => {
 
   it('passes the credential denies, trustd and Apple Events on', () => {
     const { config } = build();
-    assert.deepEqual(config.credentials, { ...POLICY.sandbox.credentials, files: [...POLICY.sandbox.credentials.files, ...CLAUDE_DENIES] });
+    assert.deepEqual(config.credentials, POLICY.sandbox.credentials);
     assert.equal(config.enableWeakerNetworkIsolation, true);
     assert.equal(config.allowAppleEvents, true);
   });
@@ -234,18 +224,23 @@ describe('buildConfig', () => {
         { mode: 'deny', name: 'NPM_TOKEN' },
         { mode: 'deny', name: 'GH_TOKEN' },
       ],
-      files: [{ mode: 'deny', path: '~/.aws' }, ...CLAUDE_DENIES],
+      files: [{ mode: 'deny', path: '~/.aws' }],
     });
   });
 
-  it('works with no managed lists at all, writing only in ~/.claude/jobs', () => {
+  it('works with no configuration at all, opening and closing nothing of its own', () => {
     const { config, openRoots } = buildConfig({}, { cwd: '/tmp/x', home: HOME });
     assert.deepEqual(openRoots, []);
     assert.deepEqual(config.network.allowedDomains, []);
     assert.deepEqual(config.filesystem.denyRead, []);
-    assert.deepEqual(paths(config.filesystem.allowWrite), [`${HOME}/.claude/jobs`]);
-    assert.deepEqual(config.credentials, { files: CLAUDE_DENIES });
+    assert.deepEqual(config.filesystem.allowRead, []);
+    assert.deepEqual(paths(config.filesystem.allowWrite), []);
+    assert.deepEqual(config.credentials, { files: [] });
     assert.equal(config.allowAppleEvents, undefined);
+  });
+
+  it('opens TMPDIR for writing, as sandbox-runtime does its own', () => {
+    assert.deepEqual(paths(buildConfig({}, { cwd: '/tmp/x', home: HOME, tmpDir: '/private/tmp/cc-sandbox-501' }).config.filesystem.allowWrite), ['/private/tmp/cc-sandbox-501']);
   });
 });
 
@@ -253,30 +248,32 @@ describe('the Claude Code configuration folder', () => {
   const dir = `${HOME}/.claude-personal`;
   const built = (policy: SandboxSettings = POLICY) => buildConfig(policy, { cwd: '/var/empty', home: HOME, configDir: dir });
 
-  it('is opened for reading, with its login file and backups closed as credential files', () => {
-    const { config } = built();
-    assert.deepEqual(config.filesystem.allowRead?.at(-1), { path: dir, literal: true });
-    assert.deepEqual(config.credentials?.files?.slice(-3), [
-      { mode: 'deny', path: `${dir}/.claude.json` },
-      { mode: 'deny', path: `${HOME}/.claude.json` },
-      { mode: 'deny', path: `${dir}/backups` },
-    ]);
+  it('opens nothing for reading, and closes nothing to reads, of its own', () => {
+    const { config } = buildConfig({}, { cwd: '/var/empty', home: HOME, configDir: dir });
+    assert.deepEqual(config.filesystem.allowRead, []);
+    assert.deepEqual(config.filesystem.denyRead, []);
+    assert.deepEqual(config.credentials, { files: [] });
   });
 
-  it('keeps its settings, remote settings, login file and plugins closed to writes', () => {
+  it('keeps closed to writes the files that decide what the sandbox does: its settings, remote settings and trust record', () => {
     const denied = built().config.filesystem.denyWrite;
-    for (const name of ['settings.json', 'remote-settings.json', '.claude.json', 'plugins']) {
+    for (const path of [`${dir}/settings.json`, `${dir}/remote-settings.json`, `${dir}/.claude.json`, `${HOME}/.claude.json`]) {
       assert.ok(
-        denied.some(entry => typeof entry !== 'string' && entry.path === `${dir}/${name}`),
-        name,
+        denied.some(entry => typeof entry !== 'string' && entry.path === path),
+        path,
       );
     }
+    assert.equal(
+      denied.some(entry => typeof entry !== 'string' && entry.path === `${dir}/plugins`),
+      false,
+    );
   });
 
-  it('gives commands its jobs folder to write, and not that of ~/.claude', () => {
-    const written = paths(built().config.filesystem.allowWrite);
-    assert.ok(written.includes(`${dir}/jobs`));
-    assert.equal(written.includes(`${HOME}/.claude/jobs`), false);
+  it('gives commands no folder of it to write', () => {
+    assert.equal(
+      paths(built().config.filesystem.allowWrite).some(p => p.startsWith(dir)),
+      false,
+    );
   });
 
   it('is CLAUDE_CONFIG_DIR without a trailing slash, or ~/.claude when that is unset or empty', () => {
@@ -284,34 +281,6 @@ describe('the Claude Code configuration folder', () => {
     assert.equal(configDirOf('', HOME), `${HOME}/.claude`);
     assert.equal(configDirOf(`${dir}/`, HOME), dir);
     assert.equal(configDirOf(dir, HOME), dir);
-  });
-
-  describe("and ~/.claude, the default folder, another account's", () => {
-    const check = { home: HOME, resolve: (p: string) => p, resolveTarget: (p: string) => p };
-    const linked = [`${HOME}/.claude/skills/shared`, `${HOME}/.claude/CLAUDE.md`];
-    // As the helper builds it, for a configuration that does not open ~/.claude itself, with what the
-    // folder links into ~/.claude.
-    const notOpening: SandboxSettings = { sandbox: { ...POLICY.sandbox, filesystem: { ...POLICY.sandbox.filesystem, allowRead: ['~/Code'] } } };
-    const under = () => buildConfig(notOpening, { cwd: '/var/empty', home: HOME, configDir: dir, linked });
-
-    it('is closed to reads under another folder, as a denyRead entry that an allowRead inside it opens again', () => {
-      assert.deepEqual(under().config.filesystem.denyRead.at(-1), { path: `${HOME}/.claude`, literal: true });
-      assert.notEqual(readRefusal(under(), `${HOME}/.claude/projects/p/s.jsonl`, check), null);
-      assert.notEqual(readRefusal(under(), `${HOME}/.claude/settings.json`, check), null);
-    });
-
-    it('keeps open what the folder links into it, and the folder itself', () => {
-      assert.equal(readRefusal(under(), `${HOME}/.claude/skills/shared/SKILL.md`, check), null);
-      assert.equal(readRefusal(under(), `${HOME}/.claude/CLAUDE.md`, check), null);
-      assert.notEqual(readRefusal(under(), `${HOME}/.claude/skills/other/SKILL.md`, check), null);
-      assert.equal(readRefusal(under(), `${dir}/history.jsonl`, check), null);
-    });
-
-    it("is left as the policy has it when it is the session's folder", () => {
-      const own = buildConfig(POLICY, { cwd: '/var/empty', home: HOME });
-      assert.equal(own.config.filesystem.denyRead.some(entry => typeof entry !== 'string' && entry.path === `${HOME}/.claude`), false);
-      assert.equal(readRefusal(own, `${HOME}/.claude/projects/p/s.jsonl`, check), null);
-    });
   });
 
   describe('configDirProblem', () => {
@@ -324,7 +293,7 @@ describe('the Claude Code configuration folder', () => {
 
     it('refuses a folder where sandboxed commands may write, whose settings.json one could have written', () => {
       assert.match(configDirProblem(POLICY, `${HOME}/Code/repo/.claude-config`, check) ?? '', /lies where sandboxed commands may write/);
-      assert.notEqual(configDirProblem(POLICY, `${HOME}/.claude/jobs/x`, check), null);
+      assert.notEqual(configDirProblem(POLICY, '/tmp/claude-x', check), null);
     });
 
     it('refuses a relative folder', () => {
@@ -395,15 +364,13 @@ describe('writeRefusal', () => {
   interface Check {
     policy?: SandboxSettings;
     resolve?: (p: string) => string;
-    ownFolders?: string[];
   }
   // As the file check builds it: for a folder no one can write, without the helper's TMPDIR.
-  const refusal = (path: string, { policy = POLICY, resolve = same, ownFolders = [] }: Check = {}) =>
+  const refusal = (path: string, { policy = POLICY, resolve = same }: Check = {}) =>
     writeRefusal(buildConfig(policy, { cwd: '/var/empty', home: HOME, helperFolder: `${HOME}/.cache/claude-sandbox` }), path, {
       home: HOME,
       resolve,
       resolveTarget: resolve,
-      ownFolders,
     });
 
   it('lets the file tools write anywhere in the folders code lives in, in folders that do not exist yet as well', () => {
@@ -420,9 +387,9 @@ describe('writeRefusal', () => {
     assert.notEqual(refusal(`${HOME}/.cache/tool-a/x`, { policy }), null);
   });
 
-  it("lets them write in the policy's temporary folder and in a background session's job folder", () => {
+  it("lets them write in the policy's temporary folder, and not in a background session's job folder it does not open", () => {
     assert.equal(refusal('/tmp/x'), null);
-    assert.equal(refusal(`${HOME}/.claude/jobs/abc/tmp/x`), null);
+    assert.notEqual(refusal(`${HOME}/.claude/jobs/abc/tmp/x`), null);
   });
 
   it('refuses a path outside everything a command may write, and names it', () => {
@@ -458,13 +425,11 @@ describe('writeRefusal', () => {
     assert.notEqual(refusal(`${HOME}/.cache/claude-sandbox/tripped/x`, { policy }), null);
   });
 
-  it("lets them write Claude Code's own folders, which commands only read, and keeps a deny there", () => {
+  it("gives Claude Code's own folders nothing beyond the configuration, where a pattern opens only what it matches, as in sandbox-runtime", () => {
     const memory = `${HOME}/.claude/projects/p/memory`;
     assert.notEqual(refusal(`${memory}/MEMORY.md`), null);
-    assert.equal(refusal(`${memory}/MEMORY.md`, { ownFolders: [memory] }), null);
-    assert.equal(refusal(`${memory}/MEMORY.md`, { ownFolders: [`${HOME}/.claude/projects/*/memory`] }), null);
-    assert.notEqual(refusal(`${HOME}/.claude/projects/p/s.jsonl`, { ownFolders: [`${HOME}/.claude/projects/*/memory`] }), null);
-    assert.notEqual(refusal(`${HOME}/.claude/settings.local.json`, { ownFolders: [`${HOME}/.claude`], policy: withFilesystem({ denyWrite: ['~/.claude/settings.local.json'] }) }), null);
+    assert.notEqual(refusal(`${memory}/MEMORY.md`, { policy: withFilesystem({ allowWrite: ['~/.claude/projects/*/memory/**'] }) }), null);
+    assert.equal(refusal(`${memory}/MEMORY.md`, { policy: withFilesystem({ allowWrite: ['~/.claude/projects'] }) }), null);
   });
 
   it('matches the path as Seatbelt does, with the links in it resolved', () => {

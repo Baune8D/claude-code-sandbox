@@ -189,38 +189,6 @@ function linkedProjectSettings(project: string): string | null {
   return null;
 }
 
-// What a configuration folder other than ~/.claude links into ~/.claude, which the sandbox closes
-// under another folder: the real paths that the links directly in the folder, and in its skills
-// folder, lead to, where they lie inside ~/.claude; a link to all of it opens nothing. An account set up to share CLAUDE.md, agents and
-// skills with the default one links them so, and keeps them readable that way. A link elsewhere opens
-// nothing; the configuration decides there. Neither sandboxed commands nor Claude's tools can make a link
-// in the folder.
-export function linkedIntoDefault(dir: string): string[] {
-  const defaultDir = join(homedir(), '.claude');
-  if (dir === defaultDir) return [];
-  const within = [defaultDir, real(defaultDir)];
-  const found = new Set<string>();
-  for (const folder of [dir, join(dir, 'skills')]) {
-    let names: string[];
-    try {
-      names = readdirSync(folder);
-    } catch {
-      continue;
-    }
-    for (const name of names) {
-      const path = join(folder, name);
-      try {
-        if (!lstatSync(path).isSymbolicLink()) continue;
-        const target = realpathSync(path);
-        if (within.some(root => target.startsWith(`${root}/`))) found.add(target);
-      } catch {
-        // A link that leads nowhere opens nothing.
-      }
-    }
-  }
-  return [...found];
-}
-
 // A link resolved where the path exists, and the path as given where it does not.
 export function real(p: string): string {
   try {

@@ -39,7 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { COMMAND_TEXT_VAR, commandText } from './command-text.ts';
 import { answers, startDetached } from './daemon-process.ts';
 import { Passes, decide } from './decide.ts';
-import { configDir, gitRepository, linkedIntoDefault, message, projectSettingsFiles, protectedPaths, readSettings, real, resolved } from './host.ts';
+import { configDir, gitRepository, message, projectSettingsFiles, protectedPaths, readSettings, real, resolved } from './host.ts';
 import { type GitRepository, type SandboxSettings, buildConfig, configDirOf, extraRules, injectRules, socketProblem } from './policy.ts';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -92,7 +92,7 @@ function log(entry: Record<string, unknown>): void {
 // sandbox-runtime is set up once from a configuration for a folder no one can write, since every
 // filesystem field a call leaves unset falls back to it. Each call sets its own filesystem fields.
 function sessionConfig(settings: SandboxSettings) {
-  return buildConfig(settings, { cwd: '/var/empty', home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect: protectedPaths(), configDir: CONFIG_DIR, linked: linkedIntoDefault(CONFIG_DIR) }).config;
+  return buildConfig(settings, { cwd: '/var/empty', home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect: protectedPaths(), configDir: CONFIG_DIR }).config;
 }
 
 // What sandbox-runtime holds for the helper apart from the filesystem, which each call sets itself:
@@ -283,7 +283,7 @@ function sandboxed(req: WrapRequest, settings: SandboxSettings, git: GitReposito
     process.chdir(req.cwd);
     const protect = protectedPaths();
     const closeWrites = [...new Set([...projectSettingsFiles(PROJECT), ...(git ? projectSettingsFiles(git.toplevel) : [])])];
-    const built = buildConfig(settings, { cwd: req.cwd, home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect, closeWrites, configDir: CONFIG_DIR, linked: linkedIntoDefault(CONFIG_DIR), real });
+    const built = buildConfig(settings, { cwd: req.cwd, home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect, closeWrites, configDir: CONFIG_DIR, real });
     const { argv } = await SandboxManager.wrapWithSandboxArgv(req.command, req.shell, { filesystem: built.config.filesystem });
     const last = argv.length - 1;
     // sandbox-runtime names paths with links resolved, /private/var for /var among them, so each

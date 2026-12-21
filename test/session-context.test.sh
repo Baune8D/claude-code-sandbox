@@ -68,8 +68,8 @@ check "it names nosandbox nowhere else, as a way out for Claude's own calls" lac
 check "it no longer says the flag does nothing" lacks "$CONTEXT" "does nothing"
 check "it says the developer's own commands run in the sandbox too" has "$CONTEXT" "The developer's own \`!\` commands run in the sandbox too."
 check "it says to try a command in the sandbox first, whatever a tool's guide says" has "$CONTEXT" "Try a command in the sandbox first, also when a skill or a tool's own guide says to run it outside one"
-# shellcheck disable=SC2088  # the text the model reads, not a path to expand
-check "it says writing is open in ~/.claude/jobs" has "$WRITE_LINE" '~/.claude/jobs'
+check "it names no folder of Claude Code's as writable that the configuration does not open" lacks "$WRITE_LINE" '/jobs'
+check "and TMPDIR, which sandbox-runtime opens" has "$WRITE_LINE" "and in \$TMPDIR, wherever"
 # shellcheck disable=SC2088  # the text the model reads, not a path to expand
 check "and in what allowWrite opens, the user's settings first, the lowest layer" has "$WRITE_LINE" "Writing is open in ~/work, ~/Code, $WORK/writable,"
 check "it says reading is closed where denyRead closes it" has "$CONTEXT" 'Reading is closed under /Users, /Volumes,'
@@ -105,18 +105,14 @@ check "it says a cd in the same command does not help" has "$WORKTREE_LINE" 'a `
 check "it names the files the configuration comes from, for the session's project" has "$CONTEXT" "The sandbox's configuration for $SHORT_PROJ comes from $WORK/user-settings.json, $WORK/managed/managed-settings.json, merged"
 check "and that only the developer can change them" has "$CONTEXT" "Only the developer can change them"
 
-# Under another Claude Code configuration folder, the developer's settings and the jobs folder are
-# that folder's. The folder lies outside what the suite's policy lets commands write.
+# Under another Claude Code configuration folder, the developer's settings are that folder's. The folder lies outside what the suite's policy lets commands write.
 mkdir -p "$WORK/config"
 printf '{"sandbox": {"filesystem": {"allowWrite": ["~/from-config"]}}}\n' > "$WORK/config/settings.json"
 IN_CONFIG=$( (unset CC_SANDBOX_USER_SETTINGS; CLAUDE_CONFIG_DIR="$WORK/config/" hook "$WORK/config-env") | jq -r .hookSpecificOutput.additionalContext)
 check "under CLAUDE_CONFIG_DIR, it names that folder's settings among the files it comes from" has "$IN_CONFIG" "comes from $WORK/config/settings.json,"
 # shellcheck disable=SC2088  # the text the model reads, not a path to expand
 check "and lists what they add" has "$IN_CONFIG" "~/from-config,"
-check "and names that folder's jobs folder as writable" has "$IN_CONFIG" "and in \$TMPDIR and $WORK/config/jobs, wherever"
-# shellcheck disable=SC2088  # the text the model reads, not a path to expand
-check "and says ~/.claude, another account's, stays closed apart from what the folder links" has "$IN_CONFIG" "~/.claude, the default one, belongs to another account"
-check "which a session of the default folder is not told" lacks "$CONTEXT" "belongs to another account"
+check "and says nothing of ~/.claude, which is the configuration's" lacks "$IN_CONFIG" "belongs to another account"
 # A configuration folder where commands may write is one whose settings a command could have written.
 mkdir -p "$WORK/writable/config"
 IN_WRITABLE=$( (unset CC_SANDBOX_USER_SETTINGS; CLAUDE_CONFIG_DIR="$WORK/writable/config" hook "$WORK/writable-env") | jq -r .hookSpecificOutput.additionalContext)

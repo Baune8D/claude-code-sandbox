@@ -37,16 +37,16 @@ mkdir -p "$FAKE_HOME/Documents/child" && ln -s "$FAKE_HOME/Documents/child" "$AP
 # A repository whose denied folder is a link back to the repository itself.
 mkdir -p "$FAKE_HOME/Code/third" && ln -s "$FAKE_HOME/Code/third" "$FAKE_HOME/Code/third/up"
 # The policy opens no temporary folder, so that the suite's own, wherever mktemp puts it, is outside.
-# It closes the stand-in home folder for reading, as the real one closes /Users, and opens ~/Code
-# again; the sandbox opens the configuration folder itself, but for its backups. HOME_POLICY opens the whole home folder for writing,
-# for the helper's folder.
+# It closes the stand-in home folder for reading, as the real one closes /Users, and opens ~/Code and
+# the configuration folder again, but for its backups. HOME_POLICY opens the whole home folder for
+# writing, for the sandbox's own files.
 # Each policy is the managed settings of a folder of its own, which counts however the project is
 # trusted.
 POLICY="$WORK/managed/managed-settings.json"
 HOME_POLICY="$WORK/home-managed/managed-settings.json"
 mkdir -p "$WORK/managed" "$WORK/home-managed"
 policy() {
-    jq -n --argjson write "$1" '{sandbox: {filesystem: {denyRead: ["~", "~/.claude/backups", "~/Code/third/up"], allowRead: ["~/Code", "~/.npm"],
+    jq -n --argjson write "$1" '{sandbox: {filesystem: {denyRead: ["~", "~/.claude/backups", "~/Code/third/up"], allowRead: ["~/Code", "~/.npm", "~/.claude"],
                                                         allowWrite: $write, denyWrite: ["~/.npm/secret", "~/.npm/never", "~/Code/third/up", "~/.npm/locked/**"]},
                                            network: {allowedDomains: []}}}'
 }
@@ -116,10 +116,11 @@ exactly "and in a checkout from a session that started outside every folder the 
     "$(file_check "$(input Write "$APP/a.md" "$WORK/outside")")"
 exactly "a write where the policy opens a path passes" "exit 0" "$(file_check "$(input Write "$FAKE_HOME/.npm/_logs/a.log")")"
 exactly "a path is matched with its links resolved, as /tmp is /private/tmp" "exit 0" "$(file_check "$(input Write "$WORK/npm-alias/new/a.log")")"
-exactly "a plan passes, which only Claude's tools write" "exit 0" "$(file_check "$(input Write "$FAKE_HOME/.claude/plans/plan.md")")"
-exactly "so does auto memory, which only Claude's tools write" "exit 0" "$(file_check "$(input Write "$FAKE_HOME/.claude/projects/p/memory/MEMORY.md")")"
-exactly "in any project's folder, since a worktree session saves to its repository's, not the one beside its transcript" "exit 0" \
-    "$(file_check "$(input Write "$FAKE_HOME/.claude/projects/q/memory/MEMORY.md")")"
+# Claude Code's own folders get nothing beyond the configuration: what commands may not write,
+# Claude's tools may not either.
+exits "a plan is refused where the configuration does not open it" 2 "$(file_check "$(input Write "$FAKE_HOME/.claude/plans/plan.md")")"
+exits "and so is auto memory" 2 "$(file_check "$(input Write "$FAKE_HOME/.claude/projects/p/memory/MEMORY.md")")"
+exits "and the developer's own CLAUDE.md" 2 "$(file_check "$(input Write "$FAKE_HOME/.claude/CLAUDE.md")")"
 
 out=$(file_check "$(input Write "$FAKE_HOME/.zshrc")")
 check "a write outside what a sandboxed command may write is refused" "$FAKE_HOME/.zshrc is outside what sandboxed commands may write" "$out"
@@ -141,13 +142,15 @@ else
 fi
 exactly "a tool other than the file tools is not checked, whatever its name" "exit 0" \
     "$(file_check "$(input mcp__files__write_file "$FAKE_HOME/.zshrc")")"
-for own in CLAUDE.md skills/my-skill/SKILL.md agents/my-agent.md commands/my-command.md; do
-    exactly "the developer's own ~/.claude/$own passes, which they edit with Claude" "exit 0" "$(file_check "$(input Write "$FAKE_HOME/.claude/$own")")"
+# Where the configuration opens the whole home folder, the files that decide what the sandbox does
+# stay closed, and the rest of the configuration folder is the configuration's.
+exactly "a configuration that opens the configuration folder lets a plan be written" "exit 0" \
+    "$(POLICY_SETTING="$HOME_POLICY" file_check "$(input Write "$FAKE_HOME/.claude/plans/plan.md")")"
+for own in settings.json remote-settings.json .claude.json; do
+    exits "while Claude Code's $own stays refused" 2 "$(POLICY_SETTING="$HOME_POLICY" file_check "$(input Write "$FAKE_HOME/.claude/$own")")"
 done
-exits "while Claude Code's own settings stay refused" 2 "$(file_check "$(input Write "$FAKE_HOME/.claude/settings.json")")"
-exits "and so do its plugins" 2 "$(file_check "$(input Write "$FAKE_HOME/.claude/plugins/x/hooks.json")")"
-exits "a project's folder outside its memory is refused, its transcripts among it" 2 "$(file_check "$(input Write "$FAKE_HOME/.claude/projects/p/s-1.jsonl")")"
-exits "and so is a memory folder deeper down" 2 "$(file_check "$(input Write "$FAKE_HOME/.claude/projects/p/x/memory/MEMORY.md")")"
+exits "and so does ~/.claude.json, the default folder's record of trusted projects" 2 "$(POLICY_SETTING="$HOME_POLICY" file_check "$(input Write "$FAKE_HOME/.claude.json")")"
+exactly "but its plugins are the configuration's" "exit 0" "$(POLICY_SETTING="$HOME_POLICY" file_check "$(input Write "$FAKE_HOME/.claude/plugins/x/hooks.json")")"
 exits "the helper's folder is refused, even where the policy opens the home folder" 2 \
     "$(POLICY_SETTING="$HOME_POLICY" file_check "$(input Write "$FAKE_HOME/.cache/claude-sandbox/tripped/s-1")")"
 exactly "while the rest of the home folder passes there, as for a command" "exit 0" \
@@ -218,40 +221,19 @@ fi
 exits "and so is a write" 2 "$(file_check "$(input Write "$APP/up/notes.md")")"
 check "a deny holds for a file that does not exist yet, whatever its letter case" "closed to sandboxed commands by ~/.npm/never" "$(file_check "$(input Write "$FAKE_HOME/.npm/NEVER")")"
 
-# Under another Claude Code configuration folder, Claude Code's own folders are that folder's, and its
-# own files are closed as ~/.claude's are. The folder lies outside what the policy lets commands write.
+# Under another Claude Code configuration folder, that folder's settings and trust record are the ones
+# closed, and the folder is read and written as the configuration says. It lies outside what the
+# policy lets commands write.
 CONFIG="$FAKE_HOME/.claude-other"
 mkdir -p "$CONFIG/plans"
 in_config() { CLAUDE_CONFIG_DIR="$CONFIG" file_check "$1"; }
-exactly "under CLAUDE_CONFIG_DIR, a plan in that folder passes" "exit 0" "$(in_config "$(input Write "$CONFIG/plans/plan.md")")"
-exits "while one in ~/.claude, another account's, is refused" 2 "$(in_config "$(input Write "$FAKE_HOME/.claude/plans/plan.md")")"
-exactly "the folder can be read, though the policy closes the home folder" "exit 0" "$(in_config "$(input Read "$CONFIG/history.jsonl")")"
-exits "but not its login file" 2 "$(in_config "$(input Read "$CONFIG/.claude.json")")"
-exits "nor its backups" 2 "$(in_config "$(input Read "$CONFIG/backups/x.json")")"
-exits "and its settings cannot be written" 2 "$(in_config "$(input Write "$CONFIG/settings.json")")"
-# Under another folder, ~/.claude is another account's and closed, apart from what the folder links
-# into it, as claude-code-accounts links CLAUDE.md and skills.
-mkdir -p "$FAKE_HOME/.claude/skills/shared" "$FAKE_HOME/.claude/skills/other" "$CONFIG/skills"
-echo x > "$FAKE_HOME/.claude/CLAUDE.md"
-ln -s "$FAKE_HOME/.claude/CLAUDE.md" "$CONFIG/CLAUDE.md"
-ln -s "$FAKE_HOME/.claude/skills/shared" "$CONFIG/skills/shared"
-exits "a transcript of the default folder cannot be read" 2 "$(in_config "$(input Read "$FAKE_HOME/.claude/projects/p/s-1.jsonl")")"
-exits "nor a skill there the folder does not link" 2 "$(in_config "$(input Read "$FAKE_HOME/.claude/skills/other/SKILL.md")")"
-exactly "while a skill the folder links can, through the link" "exit 0" "$(in_config "$(input Read "$CONFIG/skills/shared/SKILL.md")")"
-exactly "and the linked CLAUDE.md" "exit 0" "$(in_config "$(input Read "$CONFIG/CLAUDE.md")")"
-exactly "and the default folder stays readable in a session of its own" "exit 0" "$(file_check "$(input Read "$FAKE_HOME/.claude/projects/p/s-1.jsonl")")"
-# Only links to something inside ~/.claude open it: one to all of it would undo the closing, and one
-# elsewhere is the policy's to decide.
-ln -s "$FAKE_HOME/.claude" "$CONFIG/whole"
-ln -s "$FAKE_HOME/Documents" "$CONFIG/elsewhere"
-exits "a link to all of ~/.claude opens nothing" 2 "$(in_config "$(input Read "$CONFIG/whole/projects/p/s-1.jsonl")")"
-exits "nor does a link elsewhere, to a folder the policy closes" 2 "$(in_config "$(input Read "$CONFIG/elsewhere/notes.md")")"
-# Claude Code's own folders are the session's folder's, so Claude's tools write the shared CLAUDE.md
-# and agents through the folder's links, as they write the default folder's in a session of its own.
-mkdir -p "$FAKE_HOME/.claude/agents" && ln -s "$FAKE_HOME/.claude/agents" "$CONFIG/agents"
-exactly "Claude's tools write the CLAUDE.md the folder links, which lies in ~/.claude" "exit 0" "$(in_config "$(input Edit "$CONFIG/CLAUDE.md")")"
-exactly "and an agent in the agents folder it links" "exit 0" "$(in_config "$(input Write "$CONFIG/agents/reviewer.md")")"
-exits "but nothing else of ~/.claude" 2 "$(in_config "$(input Write "$FAKE_HOME/.claude/projects/p/MEMORY.md")")"
+exits "under CLAUDE_CONFIG_DIR, the folder is closed where the configuration closes the home folder" 2 "$(in_config "$(input Read "$CONFIG/history.jsonl")")"
+exits "and a plan in it is refused" 2 "$(in_config "$(input Write "$CONFIG/plans/plan.md")")"
+exits "and its settings cannot be written where the configuration opens the home folder" 2 \
+    "$(POLICY_SETTING="$HOME_POLICY" in_config "$(input Write "$CONFIG/settings.json")")"
+exits "nor its record of trusted projects" 2 "$(POLICY_SETTING="$HOME_POLICY" in_config "$(input Write "$CONFIG/.claude.json")")"
+exactly "while ~/.claude, another account's, is the configuration's, which reads it here" "exit 0" \
+    "$(in_config "$(input Read "$FAKE_HOME/.claude/projects/p/s-1.jsonl")")"
 out=$(CLAUDE_CONFIG_DIR="$APP/.claude-config" file_check "$(input Read "$APP/a")")
 check "a configuration folder where commands may write is refused, since a command could have written its settings" "lies where sandboxed commands may write" "$out"
 exits "with exit 2" 2 "$out"

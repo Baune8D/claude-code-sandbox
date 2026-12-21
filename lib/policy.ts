@@ -125,9 +125,8 @@ export function socketProblem(socket: string, config: SandboxRuntimeConfig, home
 // decide what runs outside the sandbox. Nor can protect, the installed copy, whose code decides what
 // the sandbox allows, and which can be read, so that nosandbox runs, as a refusal, where it is not a
 // call's first word; nor closeWrites, the project's settings files, which configure the sandbox.
-// configDir is opened for reading and its own files closed, see claudeCodeFiles. Under another
-// configuration folder than ~/.claude, ~/.claude is closed to reads, and linked, what the folder
-// links into it (linkedIntoDefault in host.ts), is opened again.
+// The configuration folder's files that decide what the sandbox does are closed to writes too, see
+// configFolderFiles. Nothing else is opened or closed here: the rest is the configuration's.
 export function buildConfig(
   settings: SandboxSettings,
   {
@@ -138,7 +137,6 @@ export function buildConfig(
     protect = [],
     closeWrites = [],
     configDir = join(home, '.claude'),
-    linked = [],
     real = (p: string) => p,
   }: {
     cwd: string;
@@ -148,7 +146,6 @@ export function buildConfig(
     protect?: readonly string[];
     closeWrites?: readonly string[];
     configDir?: string;
-    linked?: readonly string[];
     real?: (p: string) => string;
   },
 ): BuiltConfig {
@@ -159,8 +156,8 @@ export function buildConfig(
   const closedPorts = net.deniedLocalPorts ?? [];
   const presets = (sb.seatbelt?.presets ?? []).flatMap(name => (PRESETS[name] ? [PRESETS[name]] : []));
 
-  const claude = claudeCodeFiles(configDir, home);
-  const helperWrites = [...claude.write, ...(tmpDir ? [tmpDir] : [])];
+  const configFiles = configFolderFiles(configDir, home);
+  const helperWrites = tmpDir ? [tmpDir] : [];
   const writeRoots = [...(fs.allowWrite ?? []).filter(p => !/[*?[]/.test(p)).map(p => expandHome(p, home)), ...helperWrites];
   const under = (p: string, root: string) => root === '/' || p === root || p.startsWith(`${root}/`);
   const writable = (p: string) => writeRoots.some(root => under(p, root) || under(real(p), real(root)));
@@ -169,7 +166,7 @@ export function buildConfig(
   const literal = (path: string) => ({ path, literal: true as const });
   const writeDenies = [
     ...[...(fs.denyWrite ?? []), ...ruleTargets(deny, 'Edit')].map(p => expandHome(p, home)),
-    ...[...claude.denyWrite, ...(helperFolder ? [helperFolder] : []), ...protect, ...closeWrites].map(literal),
+    ...[...configFiles, ...(helperFolder ? [helperFolder] : []), ...protect, ...closeWrites].map(literal),
   ];
   const config: SandboxRuntimeConfig = {
     network: {
@@ -184,13 +181,13 @@ export function buildConfig(
     filesystem: {
       // sandbox-runtime's own switch for .git/config, which the git preset turns on.
       allowGitConfig: presets.some(p => p.allowGitConfig === true),
-      denyRead: [...(fs.denyRead ?? []), ...ruleTargets(deny, 'Read'), ...claude.closed.map(literal)],
-      allowRead: [...(fs.allowRead ?? []), ...claude.read.map(literal), ...linked.map(literal), ...protect.map(literal)],
+      denyRead: [...(fs.denyRead ?? []), ...ruleTargets(deny, 'Read')],
+      allowRead: [...(fs.allowRead ?? []), ...protect.map(literal)],
       allowWrite: [...(fs.allowWrite ?? []), ...helperWrites.map(literal)],
       denyWrite: [
         ...(fs.denyWrite ?? []),
         ...ruleTargets(deny, 'Edit'),
-        ...claude.denyWrite.map(literal),
+        ...configFiles.map(literal),
         ...(helperFolder ? [literal(helperFolder)] : []),
         ...protect.map(literal),
         ...closeWrites.map(literal),
@@ -205,8 +202,7 @@ export function buildConfig(
   // only when the file exists as the call is wrapped, so one created later would be readable.
   const asDeny = <T extends { mode: string }>(entries: T[]) => entries.map(e => (e.mode === 'mask' ? { ...e, mode: 'deny' as const } : e));
   const { envVars, files, ...rest } = sb.credentials ?? {};
-  const claudeFiles = claude.denyRead.map(path => ({ mode: 'deny' as const, path }));
-  config.credentials = { ...rest, ...(envVars ? { envVars: asDeny(envVars) } : {}), files: [...asDeny(files ?? []), ...claudeFiles] };
+  config.credentials = { ...rest, ...(envVars ? { envVars: asDeny(envVars) } : {}), files: asDeny(files ?? []) };
   return {
     config,
     writeDenies,
@@ -220,28 +216,15 @@ export function buildConfig(
   };
 }
 
-// What the sandbox opens and closes of a Claude Code configuration folder, ~/.claude unless
-// CLAUDE_CONFIG_DIR names another, as Claude Code's own sandbox does of its own: the folder is read,
-// the shell snapshots Claude Code sources before every Bash call among it; its login file and
-// backups are closed to reads, as credential files, so that no allowRead opens them, and so is
-// ~/.claude.json, where Claude Code keeps the login of the default folder; its settings,
-// remote settings, login file and plugins are closed to writes; and its jobs folder, where Claude
-// Code restarts a background session from, is opened for writing. Under another folder, ~/.claude,
-// the default folder, is another account's and is closed to reads, as a denyRead entry, so that an
-// allowRead inside it, such as what the folder links into it, opens that part again.
-export function claudeCodeFiles(
-  configDir: string,
-  home: string,
-): { read: string[]; denyRead: string[]; denyWrite: string[]; write: string[]; closed: string[] } {
+// The files of a Claude Code configuration folder, ~/.claude unless CLAUDE_CONFIG_DIR names another,
+// that decide what the sandbox does or whether it is on, which the sandbox closes to writes: its
+// settings.json, the user layer of the configuration and where the sandbox may be switched on; its
+// remote-settings.json, the server's settings, which Claude Code ranks above the files that switch it
+// on; and its .claude.json, Claude Code's record of the projects it trusts, whose settings count, as
+// ~/.claude.json is for the default folder. Nothing else of the folder is opened or closed here.
+export function configFolderFiles(configDir: string, home: string): string[] {
   const at = (name: string) => join(configDir, name);
-  const defaultDir = join(home, '.claude');
-  return {
-    read: [configDir],
-    denyRead: [...new Set([at('.claude.json'), join(home, '.claude.json')]), at('backups')],
-    denyWrite: [...new Set([at('settings.json'), at('remote-settings.json'), at('.claude.json'), join(home, '.claude.json')]), at('plugins')],
-    write: [at('jobs')],
-    closed: configDir === defaultDir ? [] : [defaultDir],
-  };
+  return [...new Set([at('settings.json'), at('remote-settings.json'), at('.claude.json'), join(home, '.claude.json')])];
 }
 
 // The Claude Code configuration folder a session runs under: CLAUDE_CONFIG_DIR, as Claude Code
@@ -366,19 +349,16 @@ function targetOf(path: string, check: FileCheck): { target: string } | { refusa
 }
 
 // Why Claude's file tools may not write path, or null. They may write what a sandboxed command may,
-// which built is the configuration for, and Claude Code's own folders, ownFolders, which only its
-// tools write. A deny closes a path in either. sandbox-runtime's own protections below the folder a
+// which built is the configuration for. sandbox-runtime's own protections below the folder a
 // call starts in, .gitconfig and the shell startup files, are not repeated: the package does not
 // export them.
-export function writeRefusal(built: BuiltConfig, path: string, check: FileCheck & { ownFolders?: readonly string[] }): string | null {
+export function writeRefusal(built: BuiltConfig, path: string, check: FileCheck): string | null {
   const of = targetOf(path, check);
   if ('refusal' in of) return of.refusal;
   const { allowWrite, denyWrite } = built.config.filesystem;
   const deny = denyWrite.find(entry => denies(entryForms(entry, check, true), of.target));
   if (deny !== undefined) return `${path} is closed to sandboxed commands by ${entryForms(deny, check, true).name}`;
-  const opened =
-    allowWrite.some(entry => opens(entryForms(entry, check), of.target)) || (check.ownFolders ?? []).some(entry => opens(entryForms(entry, check), of.target, true));
-  if (!opened) {
+  if (!allowWrite.some(entry => opens(entryForms(entry, check), of.target))) {
     return `${path} is outside what sandboxed commands may write`;
   }
   return null;

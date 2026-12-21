@@ -49,6 +49,12 @@ that work, the work wins, and the README says what was given up.
 
 Hold every change against these:
 
+- **The sandbox's own protections protect only the sandbox itself.** What it opens or closes of
+  its own keeps the agent from changing the sandbox: its installed copy, the helpers' sockets, the
+  files its configuration is read from, the files that switch it on or rank above them, and Claude
+  Code's record of trusted projects. Everything else is the developer's to configure, credentials
+  and Claude Code's own folders included: the sandbox does not assume what it is used for.
+
 - **Protect credentials, identities and what they reach**: the read denies, the credential
   variables and the network allowlist.
 - **Open of sandbox-runtime's own protections only what developers need**, through presets, and
@@ -79,18 +85,12 @@ Hold every change against these:
   the repository the call starts in. Each project of each configuration folder has a helper of its
   own, and a helper refuses a call from another.
 - **The Claude Code configuration folder is the session's**, `CLAUDE_CONFIG_DIR` or `~/.claude`:
-  its `settings.json` is the user layer, its `.claude.json` the trust record, and Claude Code's own
-  files in it are opened and closed in code (`claudeCodeFiles()` in `lib/policy.ts`), as Claude
-  Code's own sandbox does for its folder. The sandbox takes no settings from a folder whose
-  `settings.json` commands could write, judged with and without that file's own entries
-  (`configDirProblem()`): `CLAUDE_CONFIG_DIR` comes from the environment, which a repository can
-  reach.
-- **Under another configuration folder, `~/.claude` is another account's** and closed to reads, as
-  a `denyRead` entry, apart from what the session's folder links into it, directly or in `skills`
-  (`linkedIntoDefault()` in `lib/host.ts`). Only a link to something strictly inside `~/.claude`
-  counts: one to all of it would undo the closing, and one elsewhere is the configuration's to
-  decide. An `allowRead` entry can open part of `~/.claude` again. Claude's tools write the files
-  the folder links, as they write the default folder's own in a session of its own.
+  its `settings.json` is the user layer and its `.claude.json` the trust record, and those, with
+  `remote-settings.json` and `~/.claude.json`, are closed to writes (`configFolderFiles()` in
+  `lib/policy.ts`). Nothing else of the folder is opened or closed in code. The sandbox takes no
+  settings from a folder whose `settings.json` commands could write, judged with and without that
+  file's own entries (`configDirProblem()`): `CLAUDE_CONFIG_DIR` comes from the environment, which
+  a repository can reach.
 
 ## The guard and the file check
 

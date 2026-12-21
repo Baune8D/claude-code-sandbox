@@ -12,6 +12,9 @@
         { "mode": "deny", "name": "NPM_TOKEN" }
       ],
       "files": [
+        { "mode": "deny", "path": "./.claude.json" },
+        { "mode": "deny", "path": "./backups" },
+        { "mode": "deny", "path": "~/.claude.json" },
         { "mode": "deny", "path": "~/.aws" },
         { "mode": "deny", "path": "~/.azure" },
         { "mode": "deny", "path": "~/.bash_history" },
@@ -38,6 +41,7 @@
     },
     "filesystem": {
       "allowRead": [
+        ".",
         "~/.bun",
         "~/.cargo",
         "~/.config/gh",
@@ -84,6 +88,8 @@
         "~/src"
       ],
       "allowWrite": [
+        "./jobs",
+        "./plans",
         "/private/tmp",
         "/private/var/folders",
         "/tmp",

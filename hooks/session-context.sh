@@ -42,20 +42,17 @@ writable=$(list allowWrite "the paths the configuration's allowWrite lists")
 sources=$(list sources "")
 presets=$(list presets "none")
 project=$(value project)
-jobs=$(value jobs)
-closed_default=$(value closedDefault)
 problem=$(value problem)
 reading="Reading is closed under ${closed}, apart from what the configuration opens again. The credential files it names stay closed whatever else is opened."
 # A configuration that can be used and has no denyRead closes no folder to reads.
 [[ -n $described && -z $problem && -z $(list denyRead "") ]] && reading="Reading is open wherever this account can read, apart from the credential files the configuration names."
 apple_events=$(value appleEvents)
-[[ -n $jobs ]] || jobs="the jobs folder of Claude Code's configuration folder"
 
 context=$(cat <<EOF
 Bash commands in this session run in claude-code-sandbox, a Seatbelt sandbox that takes the place of Claude Code's own: Claude Code's own sandbox is off.
 
 - ${reading}
-- Writing is open in ${writable}, and in \$TMPDIR and ${jobs}, wherever the session started. What the configuration closes stays closed, and so do the project's .claude/settings.json and .claude/settings.local.json: a git checkout, pull or rebase that would change one leaves it as it was and reports it as modified, so tell the developer rather than commit it. Below the folder a command starts in, sandbox-runtime keeps .git/hooks, .gitmodules, .claude/commands and agents, .mcp.json, .idea, .vscode and the shell startup files closed unless a preset opens them. Presets in effect: ${presets}.
+- Writing is open in ${writable}, and in \$TMPDIR, wherever the session started. What the configuration closes stays closed, and so do the project's .claude/settings.json and .claude/settings.local.json: a git checkout, pull or rebase that would change one leaves it as it was and reports it as modified, so tell the developer rather than commit it. Below the folder a command starts in, sandbox-runtime keeps .git/hooks, .gitmodules, .claude/commands and agents, .mcp.json, .idea, .vscode and the shell startup files closed unless a preset opens them. Presets in effect: ${presets}.
 - Network goes through a proxy that reaches only the domains the configuration lists. Names resolve for any domain, through macOS' resolver rather than the proxy, but a direct connection reaches only localhost, so a client that ignores HTTPS_PROXY reaches nothing else.
 - A command that hits the sandbox fails with "Operation not permitted", or for the network with a refused connection or HTTP 403.
 - To remove a worktree, \`cd\` out of it in a call of its own first. The sandbox refuses to remove the folder a call starts in, its \`.git\` and \`.claude\`, and every folder above it, and it is set before the command runs, so a \`cd\` at the start of the same command does not help: \`git worktree remove\` stops partway with "Operation not permitted".
@@ -66,9 +63,6 @@ EOF
 # open goes through Launch Services, which allowAppleEvents opens.
 if [[ $apple_events == true ]]; then
     context+=$'\n\n'"To open a folder in an app, use \`open -b <bundle id> <path>\`, such as \`open -b com.microsoft.VSCode <path>\` for VS Code. \`code <path>\` cannot reach a running VS Code from the sandbox: it exits 0 and opens nothing."
-fi
-if [[ -n $closed_default ]]; then
-    context+=$'\n\n'"This session runs under its own Claude Code configuration folder, and ${closed_default}, the default one, belongs to another account: it stays closed to reads, apart from what this session's folder links into it, such as shared skills."
 fi
 if [[ -n $problem ]]; then
     # The refusal leads, ahead of what the sandbox would allow, since nothing runs until it is lifted.
