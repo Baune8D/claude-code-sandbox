@@ -201,11 +201,19 @@ claude --settings ~/.local/share/claude-code-sandbox/claude-settings.json
 ```
 
 Settings given on the command line rank above a repository's `.claude/settings.json` and
-`.claude/settings.local.json`, below managed settings only. Measured in a `claude -p` session whose
-repository set `env.CLAUDE_CODE_SHELL_PREFIX`, `disableAllHooks: true` and `sandbox.enabled: true`:
-the repository's other settings applied, while its commands still ran in this sandbox, through this
-prefix, with the session hook, the guard and the file check running and Claude Code's own sandbox
-off. It takes `disableAllHooks: false` in `claude-settings.json` for the hooks to hold.
+`.claude/settings.local.json`, below managed settings only. Measured in `claude -p` sessions whose
+repository set `env.CLAUDE_CODE_SHELL_PREFIX`, `disableAllHooks: true` and `sandbox.enabled: true`,
+once in each of the two files:
+- the repository's other settings applied;
+- its commands still ran in this sandbox, through this prefix;
+- the session hook, the guard and the file check ran;
+- Claude Code's own sandbox stayed off.
+
+It takes `disableAllHooks: false` in `claude-settings.json` for the hooks to hold.
+
+It protects only the sessions started with it. A session of the same account started another way,
+such as with `CLAUDE_CONFIG_DIR` set by hand past a wrapper that would add it, runs without the
+sandbox, and nothing says so.
 
 Pass it from whatever starts `claude`: an alias, or a wrapper first on `PATH` for tools that start
 `claude` without a shell, as [claude-code-accounts](https://github.com/Baune8D/claude-code-accounts)
@@ -284,15 +292,23 @@ write, such as one inside a checkout. A command could have written that folder's
 and its `excludedCommands` would decide what runs outside the sandbox. Such a session's Bash calls
 and file tools are refused, with the reason.
 
-With claude-code-accounts, pass the settings from its wrapper for the accounts that should run
-sandboxed:
+With claude-code-accounts, pass the settings from its wrapper, and only for the accounts that
+should run sandboxed, in the branch that picks their folder:
 
 ```sh
-exec "$HOME/.local/bin/claude" --settings "$HOME/.local/share/claude-code-sandbox/claude-settings.json" "$@"
+case "$CLAUDE_CONFIG_DIR" in
+  "$HOME/.claude-personal" | "$HOME/.claude-client")
+    exec "$HOME/.local/bin/claude" --settings "$HOME/.local/share/claude-code-sandbox/claude-settings.json" "$@" ;;
+esac
+exec "$HOME/.local/bin/claude" "$@"
 ```
 
-Put your own additions to the policy in the account's `settings.json`, under `sandbox`. The base
-settings have no `sandbox` block, so `sync-settings` keeps them.
+Never pass it for an account whose managed settings set a `CLAUDE_CODE_SHELL_PREFIX` of their own.
+Managed settings rank above the command line, so that prefix stays while this sandbox's hooks merge
+in, and the guard refuses every Bash call, since the prefix is not the one next to it.
+
+Put your own additions to the policy in the account's `settings.json`, under `sandbox`.
+`sync-settings` keeps them as long as the base settings have no `sandbox` block of their own.
 
 ## The policy
 
@@ -335,8 +351,10 @@ Code's own settings with one change, since one key is this sandbox's own:
     stripped from every command.
 - **Network** reaches only the listed domains: GitHub, and the package registries of npm, Yarn,
   PyPI, crates.io, Go, Maven Central, Gradle, NuGet, RubyGems, Packagist and Docker Hub, plus the download
-  hosts of Node, Playwright and Cypress. Unix sockets are open only under `/private/tmp`, where
-  macOS puts `SSH_AUTH_SOCK`, and to mDNSResponder, the system resolver.
+  hosts of Node, Playwright and Cypress. Unix sockets are open only under `/private/tmp` and to
+  mDNSResponder, the system resolver. No SSH agent is reachable: macOS's own agent listens under
+  `/private/var/run`, and 1Password's in its group container. Git over SSH and commit signing need
+  yours added, see [Adding to it](#adding-to-it).
 
 `~/.npmrc` is not opened, since it often holds a publish token. npm then uses the public registry
 and ignores the file. If yours points npm at a private registry, add `~/.npmrc` to `allowRead` in
@@ -365,6 +383,20 @@ file would serve Claude Code's sandbox:
   }
 }
 ```
+
+Two additions most setups need:
+
+- **Git over SSH.** Add your agent's socket to `allowUnixSockets`: 1Password's is
+  `~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock`, and `echo $SSH_AUTH_SOCK`
+  shows another agent's. Add the public keys your `~/.ssh/config` names as `IdentityFile` to
+  `allowRead`, since ssh reads them to pick the agent's key.
+- **Commit signing with an SSH key file.** Git reads the file `user.signingkey` names, so add it,
+  and its `.pub`, to `allowRead`. That gives sandboxed commands your signing key. Signing through
+  an agent instead keeps the key out of their reach.
+
+Rubygems are an example of a per-setup need: Bundler installs gems into the Ruby's own folder, such
+as `~/.rbenv/versions`, which the policy keeps closed. Add that folder to `allowWrite`, or run
+`bundle config set --local path vendor/bundle` to install them in the checkout.
 
 The helper and the file check append each entry after the policy's, as Claude Code merges the
 lists of its settings layers, and they read paths the way Claude Code reads paths in user
@@ -426,7 +458,8 @@ Every other port on localhost stays open to commands, through `allowLocalBinding
   guard's pre-call hook, which does see it, gives the helper a pass for that session and that exact
   command text, and the first call that matches uses the pass up. A call that does not match stays
   in the sandbox: a text Claude Code changed on the way, a pass lost when the helper restarted, or
-  a prompt left unanswered for over an hour.
+  a prompt left unanswered for over an hour. A flagged call left the sandbox in a real session on
+  Claude Code 2.1.353.
 - **`! nosandbox <command>`** is for your own `!` commands, which carry no flag and pass no hook,
   such as an interactive `gh auth login`. A `!` command gets no permission check, so it runs
   without a prompt. The helper cannot tell a `!` command from a Bash-tool call, so it honours
