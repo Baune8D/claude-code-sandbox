@@ -32,6 +32,14 @@ is_bash_tool_call() {
 
 is_bash_tool_call || exec "$shell" -c "$cmd"
 
+# bash sources ~/.bashrc when its stdin is a socket, as Claude Code's calls have, and the shell level
+# is below 2, taking itself for a shell rshd started. A Claude Code started without a shell, by an
+# IDE, has no SHLVL, so the call's shell would source a ~/.bashrc, which the sandbox closes, and print
+# its refusal on every call. exec below lowers the level by one before the call's shell raises it
+# again, so this bash counts at least 2.
+(( ${SHLVL:-0} >= 2 )) || SHLVL=2
+export SHLVL
+
 # OpenSSH starts the ProxyCommand that sandbox-runtime gives git by exec'ing $SHELL, which cannot
 # find a bare name such as the repositories' `bash`, so a call gets the one PATH finds.
 if [[ ${SHELL-} != /* ]] && found=$(command -v -- "${SHELL-}" 2> /dev/null) && [[ $found == /* ]]; then

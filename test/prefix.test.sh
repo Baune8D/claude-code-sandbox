@@ -71,6 +71,19 @@ check "and that no command text was carried" '"commandText":null' "$(last_reques
 check "the call's exit code comes back" "exit 7" "$(bash_call "eval 'exit 7' < /dev/null $TAIL"; echo "exit $?")"
 exactly "a later call reuses the helper" "1" "$(jq -r .pid "$FAKE_HELPER_LOG" | sort -u | wc -l | tr -d ' ')"
 
+# bash sources ~/.bashrc when its stdin is a socket and the shell level is below 2, taking itself
+# for a shell rshd started. Claude Code's calls get a socket as stdin, and a Claude Code started
+# without a shell, by an IDE, has no SHLVL, so without the prefix's SHLVL every call would source a
+# ~/.bashrc, which the sandbox closes, and print its refusal.
+mkdir -p "$WORK/rc-home" && echo 'echo bashrc-ran >&2' > "$WORK/rc-home/.bashrc"
+rc_out=$(cd "$WORK" && env -i HOME="$WORK/rc-home" PATH="$PATH" CC_SANDBOX_SOCKET="$WORK/rc/daemon.sock" FAKE_HELPER_LOG="$FAKE_HELPER_LOG" \
+    python3 -I -c 'import socket, subprocess, sys
+a, b = socket.socketpair()
+r = subprocess.run(sys.argv[1:], stdin=a, capture_output=True, text=True)
+print(r.stdout + r.stderr)' "$PREFIX" "eval 'echo ran' < /dev/null $TAIL")
+check "a call with a socket as stdin and no SHLVL runs" "ran" "$rc_out"
+check "without sourcing ~/.bashrc" "absent" "$([[ $rc_out == *bashrc-ran* ]] && echo present || echo absent)"
+
 # shellcheck disable=SC2016  # the shell the helper's reply starts expands it, as in Claude Code's own call
 check "carried command text reaches the helper, even with CLAUDE_PROJECT_DIR set" "carried" \
     "$(CC_SANDBOX_SOCKET="$WORK/main/daemon.sock" CLAUDE_PROJECT_DIR="$WORK" __CLAUDE_CC_COMMAND_TEXT='echo carried' \
