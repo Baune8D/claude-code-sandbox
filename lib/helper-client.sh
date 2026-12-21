@@ -16,30 +16,47 @@ helper_config_dir() {
     printf '%s\n' "$dir"
 }
 
-# helper_socket <config dir> — the socket of the helper for that configuration folder. Each folder has
-# a helper of its own, which reads that folder's settings and runs a proxy with its domains, so
-# sessions of two accounts neither share settings nor restart each other's proxy. The name is a
-# checksum of the folder, short since a socket path holds at most 104 bytes on macOS; a helper
-# refuses a call from another folder, so two folders with the same checksum cannot share one.
+# helper_project <folder> — the project a session belongs to, from a folder of it, as projectOf in
+# lib/host.ts finds it: the CC_SANDBOX_PROJECT the activation in the project's own settings names,
+# so that a command run elsewhere stays the project's, or the root of the repository the folder is
+# in, or the folder itself, its links resolved. git is the system's, not whichever a folder on PATH
+# that the sandbox may write offers.
+helper_project() {
+    local top
+    if [[ ${CC_SANDBOX_PROJECT-} == /* ]]; then
+        (cd "$CC_SANDBOX_PROJECT" 2>/dev/null && pwd -P) || printf '%s\n' "$CC_SANDBOX_PROJECT"
+    elif top=$(/usr/bin/git -C "$1" rev-parse --show-toplevel 2>/dev/null) && [[ -n $top ]]; then
+        printf '%s\n' "$top"
+    else
+        (cd "$1" 2>/dev/null && pwd -P) || printf '%s\n' "$1"
+    fi
+}
+
+# helper_socket <config dir> <project> — the socket of the helper for that project of that
+# configuration folder. Each has a helper of its own, which reads their settings and runs a proxy
+# with their domains, so sessions of two projects or accounts neither share a configuration nor swap
+# each other's proxy. The name is a checksum of both, short since a socket path holds at most 104
+# bytes on macOS; a helper refuses a call from another, so two with the same checksum cannot share one.
 helper_socket() {
     local crc
-    crc=$(printf '%s' "$1" | /usr/bin/cksum) || return 1
+    crc=$(printf '%s\n%s' "$1" "$2" | /usr/bin/cksum) || return 1
     printf '%s/.cache/claude-sandbox/%06x.sock\n' "$HOME" "$(( ${crc%% *} % 16777216 ))"
 }
 
-# helper_locations <bin folder> — prints the socket, the helper, the node to run it with and the
-# configuration folder, one per line. An installed copy, which has an INSTALLED file next to its bin
-# folder, uses the folder's socket and its own helper and node: CC_SANDBOX_SOCKET and
-# CC_SANDBOX_DAEMON are for the test suites, which run from a checkout, and a repository's settings
-# could set them too.
+# helper_locations <bin folder> <folder> — prints the socket, the helper, the node to run it with, the
+# configuration folder and the project of the folder, one per line. An installed copy, which has an
+# INSTALLED file next to its bin folder, uses their socket and its own helper and node:
+# CC_SANDBOX_SOCKET and CC_SANDBOX_DAEMON are for the test suites, which run from a checkout, and a
+# repository's settings could set them too.
 helper_locations() {
-    local root=${1%/*} dir socket
+    local root=${1%/*} dir project socket
     dir=$(helper_config_dir)
-    socket=$(helper_socket "$dir")
+    project=$(helper_project "$2")
+    socket=$(helper_socket "$dir" "$project")
     if [[ -f $root/INSTALLED ]]; then
-        printf '%s\n' "$socket" "$root/lib/daemon.ts" "$root/node/bin/node" "$dir"
+        printf '%s\n' "$socket" "$root/lib/daemon.ts" "$root/node/bin/node" "$dir" "$project"
     else
-        printf '%s\n' "${CC_SANDBOX_SOCKET:-$socket}" "${CC_SANDBOX_DAEMON:-$root/lib/daemon.ts}" node "$dir"
+        printf '%s\n' "${CC_SANDBOX_SOCKET:-$socket}" "${CC_SANDBOX_DAEMON:-$root/lib/daemon.ts}" node "$dir" "$project"
     fi
 }
 
@@ -55,12 +72,12 @@ helper_folder_check() {
     [[ -d $dir && ! -L $dir && -O $dir ]] || { echo "$dir is not a folder of the user's own"; return 1; }
 }
 
-# helper_request <socket> <daemon> <node> <path> <json body> <reply file> — writes the helper's reply
-# to the file, each field ended by a NUL. Starts a helper when none answers or the one that does
-# asks to be replaced. A start that fails, or is killed, may still leave a helper another call
+# helper_request <socket> <daemon> <node> <path> <json body> <reply file> <project> — writes the
+# helper's reply to the file, each field ended by a NUL. Starts a helper for the project when none
+# answers or the one that does asks to be replaced. A start that fails, or is killed, may still leave a helper another call
 # started, so it asks again before giving up.
 helper_request() {
-    local socket=$1 daemon=$2 node=$3 path=$4 body=$5 out=$6 attempt first start_failed=false
+    local socket=$1 daemon=$2 node=$3 path=$4 body=$5 out=$6 project=$7 attempt first start_failed=false
     for attempt in 1 2 3; do
         if printf '%s' "$body" | /usr/bin/curl -q -sS --max-time 30 --unix-socket "$socket" -H 'content-type: application/json' \
             --data-binary @- "http://sandbox-helper$path" > "$out" 2>/dev/null; then
@@ -68,7 +85,7 @@ helper_request() {
             IFS= read -r -d '' first < "$out"
             [[ -n $first && $first != restart ]] && return 0
         fi
-        [[ $attempt == 3 ]] || "$node" --disable-warning=ExperimentalWarning "$daemon" --spawn "$socket" > /dev/null 2>&1 || start_failed=true
+        [[ $attempt == 3 ]] || "$node" --disable-warning=ExperimentalWarning "$daemon" --spawn "$socket" "$project" > /dev/null 2>&1 || start_failed=true
     done
     : > "$out"
     if $start_failed; then

@@ -35,18 +35,18 @@ function takeStartLock(lock: string, staleMs = 10000): boolean {
   }
 }
 
-// Starts `script <socket>` in a session of its own, so it outlives the Bash-tool call that
+// Starts `script <socket> <args…>` in a session of its own, so it outlives the Bash-tool call that
 // started it and is not stopped with that call's processes, and waits until it answers.
 // Callers that start at once start one helper between them. Resolves true when a helper
 // answers, also one another caller started.
-export async function startDetached(script: string, socket: string, timeoutMs = 5000): Promise<boolean> {
+export async function startDetached(script: string, socket: string, args: readonly string[] = [], timeoutMs = 5000): Promise<boolean> {
   if (await answers(socket)) return true;
   const lock = `${socket}.starting`;
   const mine = takeStartLock(lock);
   try {
     if (mine && !(await answers(socket))) {
       const log = openSync(`${socket}.log`, 'a');
-      const child = spawn(process.execPath, [...process.execArgv, script, socket], { cwd: '/', detached: true, stdio: ['ignore', log, log] });
+      const child = spawn(process.execPath, [...process.execArgv, script, socket, ...args], { cwd: '/', detached: true, stdio: ['ignore', log, log] });
       // A child that cannot start is a helper that does not answer, which the wait below reports.
       child.on('error', () => undefined);
       child.unref();

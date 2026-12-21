@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { startDetached } from '../lib/daemon-process.ts';
 
 if (process.argv[2] === '--spawn') {
-  process.exit((await startDetached(fileURLToPath(import.meta.url), process.argv[3] ?? '')) ? 0 : 1);
+  process.exit((await startDetached(fileURLToPath(import.meta.url), process.argv[3] ?? '', process.argv.slice(4))) ? 0 : 1);
 }
 
 const socket = process.argv[2] ?? '';

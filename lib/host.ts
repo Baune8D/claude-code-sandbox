@@ -1,33 +1,29 @@
-// What the helper and the file check read from the Mac: the sandbox's policy, the developer's own
-// settings, the repository a folder is in, and paths as Seatbelt matches them.
+// What the helper, the file check and the session hook read from the Mac: the sandbox's configuration,
+// from Claude Code's settings layers, the project a session belongs to, the repository a folder is in,
+// and paths as Seatbelt matches them.
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type GitRepository, type SandboxSettings, configDirOf, configDirProblem, forConfigDir, policyProblem, withDeveloperSettings } from './policy.ts';
+import { type GitRepository, type SandboxSettings, configDirOf, configDirProblem } from './policy.ts';
+import { type Layer, type Scope, layerProblem, mergeLayers, trustedBy, unconfiguredProblem } from './settings.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
 export const INSTALLED = existsSync(join(ROOT, 'INSTALLED'));
-// The policy comes with the sandbox, and a policy.json in the user's own folder replaces it whole,
-// for a user who wants to close something the shipped one opens; the developer's Claude Code
-// settings can only add to it. CC_SANDBOX_POLICY is for the test suites, and an installed copy ignores it, since a
-// repository's settings could set it too.
-const SHIPPED_POLICY = join(ROOT, 'policy', 'settings.json');
-export const CONFIG_FOLDER = join(homedir(), '.config', 'claude-code-sandbox');
 
-export function policyFile(): string {
-  if (!INSTALLED && process.env.CC_SANDBOX_POLICY) return process.env.CC_SANDBOX_POLICY;
-  const own = join(CONFIG_FOLDER, 'policy.json');
-  return existsSync(own) ? own : SHIPPED_POLICY;
-}
+// The test suites move what the sandbox reads, through variables an installed copy ignores, since a
+// repository's settings could set them too: CC_SANDBOX_USER_SETTINGS names the user's settings file,
+// CC_SANDBOX_MANAGED_DIR the folder of the managed settings, and CC_SANDBOX_CLAUDE_JSON the file
+// Claude Code records trust in.
+const testing = (name: string): string | undefined => (INSTALLED ? undefined : process.env[name] || undefined);
 
-// What no sandboxed command and none of Claude's file tools may write, whatever the policy opens:
-// the user's policy folder and the installed copy, whose policy and code decide what the sandbox
-// allows. A checkout is left writable, so that the suites can run from one.
-export const protectedPaths = (): string[] => [CONFIG_FOLDER, ...(INSTALLED ? [ROOT] : [])];
+// What no sandboxed command and none of Claude's file tools may write, whatever the configuration
+// opens: the installed copy, whose code decides what the sandbox allows. A checkout is left
+// writable, so that the suites can run from one.
+export const protectedPaths = (): string[] => (INSTALLED ? [ROOT] : []);
 
 export const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -36,43 +32,115 @@ export const message = (e: unknown) => (e instanceof Error ? e.message : String(
 // it; the file check and the session hook run in the session's own environment.
 export const configDir = (): string => configDirOf(process.env.CLAUDE_CONFIG_DIR, homedir());
 
-// The developer's own Claude Code settings, in the session's configuration folder, whose sandbox
-// lists add to the policy's, and whose excludedCommands the helper honours.
-// CC_SANDBOX_USER_SETTINGS is for the test suites, which run with the developer's own home folder;
-// an installed copy ignores it, as it does CC_SANDBOX_POLICY.
-export const userSettingsFile = (dir: string): string => (!INSTALLED && process.env.CC_SANDBOX_USER_SETTINGS) || join(dir, 'settings.json');
+// The user's own Claude Code settings, the lowest layer, in the session's configuration folder.
+export const userSettingsFile = (dir: string): string => testing('CC_SANDBOX_USER_SETTINGS') ?? join(dir, 'settings.json');
 
-// How the helper and the file check match the policy's paths on this Mac, for configDirProblem.
-const MAC_CHECK = () => ({ home: homedir(), resolve: resolvedWithCase, resolveDeny: resolvedDenyWithCase, resolveTarget: resolvedTargetWithCase });
+// Where Claude Code records which projects it trusts: ~/.claude.json for ~/.claude, and .claude.json
+// in another configuration folder.
+export const claudeJsonFile = (dir: string): string =>
+  testing('CC_SANDBOX_CLAUDE_JSON') ?? (dir === join(homedir(), '.claude') ? join(homedir(), '.claude.json') : join(dir, '.claude.json'));
 
-// The policy as its file has it, without the developer's settings.
-export function readBasePolicy(): SandboxSettings {
-  const file = policyFile();
-  let policy: unknown;
+// Claude Code's file-based managed settings: managed-settings.json, then the managed-settings.d
+// folder's .json files in alphabetical order, as Claude Code merges them.
+const managedDir = (): string => testing('CC_SANDBOX_MANAGED_DIR') ?? '/Library/Application Support/ClaudeCode';
+function managedFiles(): string[] {
+  const dir = managedDir();
+  let dropIns: string[] = [];
   try {
-    policy = JSON.parse(readFileSync(file, 'utf8'));
-  } catch (e) {
-    throw new Error(`could not read the sandbox policy in ${file}: ${message(e)}`, { cause: e });
+    dropIns = readdirSync(join(dir, 'managed-settings.d'))
+      .filter(name => name.endsWith('.json'))
+      .sort()
+      .map(name => join(dir, 'managed-settings.d', name));
+  } catch {
+    // No drop-in folder.
   }
-  const problem = policyProblem(policy);
-  if (problem) throw new Error(`the sandbox policy in ${file} cannot be used: ${problem}`);
-  return policy as SandboxSettings;
+  return [join(dir, 'managed-settings.json'), ...dropIns];
 }
 
-// The policy, with the developer's own entries from the configuration folder's settings added. A
-// folder the sandbox must not take settings from throws, with the reason. A developer file that is
-// missing or cannot be parsed adds nothing, and refuses nothing either.
-export function readPolicy(dir: string): SandboxSettings {
-  const policy = readBasePolicy();
-  const problem = configDirProblem(policy, dir, MAC_CHECK());
-  if (problem) throw new Error(problem);
-  let developer: unknown = null;
+// The project files whose settings count once Claude Code trusts the project, and which no sandboxed
+// command and none of Claude's file tools may write, so that only the developer changes them.
+export const projectSettingsFiles = (project: string): string[] => [join(project, '.claude', 'settings.json'), join(project, '.claude', 'settings.local.json')];
+
+// The project a session belongs to, from a folder of it: the CC_SANDBOX_PROJECT that the activation
+// in the project's own settings names, so that a command run elsewhere stays the project's, or the
+// root of the repository the folder is in, or the folder itself.
+export function projectOf(cwd: string): string {
+  const named = process.env.CC_SANDBOX_PROJECT;
+  if (named && isAbsolute(named)) return real(named);
+  return gitToplevel(cwd) ?? real(cwd);
+}
+
+// How the helper and the file check match the configuration's paths on this Mac, for configDirProblem.
+const MAC_CHECK = () => ({ home: homedir(), resolve: resolvedWithCase, resolveDeny: resolvedDenyWithCase, resolveTarget: resolvedTargetWithCase });
+
+export interface Effective {
+  settings: SandboxSettings;
+  // Why commands cannot run under it, or null.
+  problem: string | null;
+  // The files that make it up, lowest first.
+  sources: { scope: Scope; file: string }[];
+  // Whether Claude Code trusts the project, so that its settings count.
+  trusted: boolean;
+}
+
+// The sandbox's configuration for a project of the configuration folder: the user's settings, the
+// project's, when Claude Code trusts it, and the managed settings, merged. A file that is missing adds
+// nothing. One that cannot be read or used refuses, with the reason, rather than being skipped, since
+// skipping one could open what its denies close. So does a configuration folder sandboxed commands
+// could write, and a configuration that closes no reads.
+export function readSettings(dir: string, project: string): Effective {
+  const home = homedir();
+  const layers: Layer[] = [];
+  const problems: string[] = [];
+  const add = (scope: Scope, file: string) => {
+    let text: string;
+    try {
+      text = readFileSync(file, 'utf8');
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') problems.push(`could not read ${file}: ${message(e)}`);
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      problems.push(`${file} is not valid JSON`);
+      return;
+    }
+    const problem = layerProblem(parsed);
+    if (problem) problems.push(`the sandbox settings in ${file} cannot be used: ${problem}`);
+    else layers.push({ scope, source: file, settings: parsed });
+  };
+  add('user', userSettingsFile(dir));
+  const toplevel = gitToplevel(project);
+  let trusted = false;
   try {
-    developer = JSON.parse(readFileSync(userSettingsFile(dir), 'utf8'));
+    trusted = trustedBy(JSON.parse(readFileSync(claudeJsonFile(dir), 'utf8')), project, toplevel);
   } catch {
-    // No settings of the developer's own.
+    // No record of trust.
   }
-  return withDeveloperSettings(forConfigDir(policy, dir, homedir()), developer, homedir(), dir);
+  if (trusted) {
+    const [shared, local] = projectSettingsFiles(project) as [string, string];
+    add('project', shared);
+    add('local', local);
+  }
+  for (const file of managedFiles()) add('managed', file);
+  const sources = layers.map(layer => ({ scope: layer.scope, file: layer.source }));
+  if (problems.length > 0) return { settings: {}, problem: problems.join('; '), sources, trusted };
+  const bases = { home, configDir: dir, project };
+  const settings = mergeLayers(layers, bases);
+  // The folder's settings.json must be closed to commands both by the configuration as it stands and
+  // by the configuration without it, since a file a command planted there could vouch for itself.
+  const withoutOwn = mergeLayers(
+    layers.filter(layer => layer.scope !== 'user'),
+    bases,
+  );
+  const dirProblem = configDirProblem(settings, dir, MAC_CHECK()) ?? configDirProblem(withoutOwn, dir, MAC_CHECK());
+  if (dirProblem) return { settings: {}, problem: dirProblem, sources, trusted };
+  let problem = unconfiguredProblem(settings);
+  if (problem && !trusted) problem += `. Claude Code does not trust ${toplevel ?? project} yet, so its .claude settings do not count: start Claude Code there and accept the trust dialog`;
+  return { settings, problem, sources, trusted };
 }
 
 // What a configuration folder other than ~/.claude links into ~/.claude, which the sandbox closes
@@ -190,9 +258,20 @@ function named(p: string): boolean {
   }
 }
 
+// git is the system's, not whichever a folder on PATH offers: the helper runs outside the sandbox,
+// and a folder on PATH may be one sandboxed commands can write.
+const GIT = '/usr/bin/git';
+
+// The root of the repository a folder is in, or null outside one.
+export function gitToplevel(dir: string): string | null {
+  const r = spawnSync(GIT, ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 5000 });
+  const top = r.status === 0 ? r.stdout.trim() : '';
+  return top === '' ? null : top;
+}
+
 export function gitRepository(cwd: string): GitRepository | null {
   // Bounded, since a stalled filesystem would otherwise hold up every session's calls.
-  const r = spawnSync('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], {
+  const r = spawnSync(GIT, ['-C', cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], {
     encoding: 'utf8',
     timeout: 5000,
   });

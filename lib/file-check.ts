@@ -14,7 +14,19 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { configDir, linkedIntoDefault, message, protectedPaths, readPolicy, resolvedDenyWithCase, resolvedTargetWithCase, resolvedWithCase } from './host.ts';
+import {
+  configDir,
+  gitToplevel,
+  linkedIntoDefault,
+  message,
+  projectOf,
+  projectSettingsFiles,
+  protectedPaths,
+  readSettings,
+  resolvedDenyWithCase,
+  resolvedTargetWithCase,
+  resolvedWithCase,
+} from './host.ts';
 import { buildConfig, readRefusal, searchRefusal, writeRefusal } from './policy.ts';
 
 const HOME = homedir();
@@ -69,9 +81,25 @@ try {
   if (!tool) process.exit(0);
   const path = input.tool_input?.[tool.field] ?? (tool.access === 'search' ? input.cwd : undefined);
   if (typeof path !== 'string') refuse('The sandbox could not check this call: it names no file or folder', unchecked);
+  // The session's project, as the helper's is: the folder the hook runs for, or what the activation
+  // names. Its configuration decides, and so does the closing of its settings files.
+  const cwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
+  const project = projectOf(cwd);
+  const effective = readSettings(CONFIG_DIR, project);
+  if (effective.problem) refuse(`The sandbox is not configured for ${project}, so Claude's file tools are refused as its commands are: ${effective.problem}`, unchecked);
+  const toplevel = gitToplevel(cwd);
+  const closeWrites = [...new Set([...projectSettingsFiles(project), ...(toplevel ? projectSettingsFiles(toplevel) : [])])];
   // What a command may reach does not depend on the folder it starts in, so the configuration is
   // built for one no one can write, as the helper's is for the session.
-  const built = buildConfig(readPolicy(CONFIG_DIR), { cwd: '/var/empty', home: HOME, helperFolder: process.argv[2], protect: protectedPaths(), configDir: CONFIG_DIR, linked: linkedIntoDefault(CONFIG_DIR) });
+  const built = buildConfig(effective.settings, {
+    cwd: '/var/empty',
+    home: HOME,
+    helperFolder: process.argv[2],
+    protect: protectedPaths(),
+    closeWrites,
+    configDir: CONFIG_DIR,
+    linked: linkedIntoDefault(CONFIG_DIR),
+  });
   // Entries and the path with their folders' own letter case. The path and a deny follow every
   // link in them, and an allow every link but one to a folder above it, which would widen it.
   const check = { home: HOME, resolve: resolvedWithCase, resolveDeny: resolvedDenyWithCase, resolveTarget: resolvedTargetWithCase };

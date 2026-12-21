@@ -4,9 +4,10 @@
 #     curl -fsSL https://raw.githubusercontent.com/Baune8D/claude-code-sandbox/main/install.sh | sh
 #
 # It installs into ~/.local/share/claude-code-sandbox, or the folder CC_SANDBOX_INSTALL_DIR names.
-# Claude Code expands nothing in CLAUDE_CODE_SHELL_PREFIX, $HOME included, so the settings this
-# writes next to the copy, claude-settings.json, name it by its absolute path. Merging them into
-# your own settings, or copying them into the managed settings, is left to you: see the README.
+# Claude Code expands nothing in CLAUDE_CODE_SHELL_PREFIX, $HOME included, so the settings that switch
+# the sandbox on name the copy by its absolute path: `claude-sandbox enable <project>` writes them into
+# a project, and claude-settings.json, written next to the copy, holds them for --settings, your own
+# settings or the managed settings. See the README.
 #
 # The copy is self-contained: this repository at the newest release, or at the ref an argument
 # names, such as main or a commit, with the sandbox-runtime it pins and a Node of its own, so
@@ -144,9 +145,9 @@ fi
 
 # A copy that is not whole replaces nothing: the streamed copies above cannot report a failed
 # first half, so their result is checked instead.
-for required in bin/claude-sandbox-prefix bin/claude-sandbox-guard bin/nosandbox bin/claude-sandbox-file-check lib/helper-client.sh \
-    lib/daemon.ts lib/daemon-process.ts lib/decide.ts lib/policy.ts lib/command-text.ts lib/host.ts lib/file-check.ts lib/describe.ts \
-    hooks/session-context.sh policy/extra-rules.sb policy/settings.json node_modules/@anthropic-ai/sandbox-runtime/package.json; do
+for required in bin/claude-sandbox-prefix bin/claude-sandbox-guard bin/nosandbox bin/claude-sandbox-file-check bin/claude-sandbox \
+    lib/helper-client.sh lib/daemon.ts lib/daemon-process.ts lib/decide.ts lib/policy.ts lib/settings.ts lib/presets.ts lib/command-text.ts \
+    lib/host.ts lib/file-check.ts lib/describe.ts lib/cli.ts hooks/session-context.sh node_modules/@anthropic-ai/sandbox-runtime/package.json; do
     case $required in
         bin/*) [ -f "$new/$required" ] && [ -x "$new/$required" ] ;;
         *) [ -f "$new/$required" ] && [ -r "$new/$required" ] ;;
@@ -154,34 +155,11 @@ for required in bin/claude-sandbox-prefix bin/claude-sandbox-guard bin/nosandbox
 done
 [ "$("$new/node/bin/node" --version 2> /dev/null)" = "$NODE_VERSION" ] || { say "the new copy's Node is not $NODE_VERSION, so the installed one stays"; exit 1; }
 
-# The Claude Code settings that switch the sandbox on, with this copy's paths. The guard's and the
-# file check's hooks are in exec form, so that they run without the prefix and can report one that
-# is broken; the session hook needs no such thing, and runs as a shell command. A permission rule
-# names an absolute path with a leading //. The Edit denies keep Claude's own Edit and Write tools
-# out of the copy and the user's policy folder should the file check be missing, which then lets
-# every call through. disableAllHooks is false so that, from a level above a repository's settings,
-# such as --settings, a repository's true cannot switch the guard and the file check off.
-/usr/bin/jq -n --arg root "$DEST" '
-    def hook($cmd; $args): {type: "command", command: ($root + $cmd), args: $args};
-    {
-      env: {CLAUDE_CODE_SHELL_PREFIX: ($root + "/bin/claude-sandbox-prefix")},
-      permissions: {
-        ask: ["Bash(dangerouslyDisableSandbox:true)", "Bash(nosandbox *)"],
-        deny: ["Edit(/" + $root + "/**)", "Edit(~/.config/claude-code-sandbox/**)"]
-      },
-      sandbox: {enabled: false},
-      disableAllHooks: false,
-      hooks: {
-        SessionStart: [{hooks: [{type: "command", command: ($root + "/hooks/session-context.sh")}]}],
-        UserPromptSubmit: [{hooks: [hook("/bin/claude-sandbox-guard"; ["prompt"])]}],
-        PreToolUse: [
-          {matcher: "Bash|Monitor", hooks: [hook("/bin/claude-sandbox-guard"; ["pre-tool"])]},
-          {matcher: "Read|Edit|MultiEdit|Write|NotebookEdit|Grep|Glob", hooks: [hook("/bin/claude-sandbox-file-check"; [])]}
-        ],
-        PostToolUse: [{matcher: "Bash|Monitor", hooks: [hook("/bin/claude-sandbox-guard"; ["post-tool"])]}],
-        PostToolUseFailure: [{matcher: "Bash|Monitor", hooks: [hook("/bin/claude-sandbox-guard"; ["post-tool"])]}]
-      }
-    }' > "$new/claude-settings.json"
+# The Claude Code settings that switch the sandbox on, with this copy's paths, for --settings, your
+# own settings or the managed settings. lib/cli.ts is where they are defined, for `claude-sandbox
+# enable` as well.
+/usr/bin/env -i "$new/node/bin/node" --disable-warning=ExperimentalWarning "$new/lib/cli.ts" activation "$DEST" > "$new/claude-settings.json" ||
+    { say "the settings that switch the sandbox on could not be written, so the installed copy stays"; exit 1; }
 
 printf '%s\n' "$version" > "$new/INSTALLED"
 
@@ -190,7 +168,7 @@ publishing=true
 move_to "$new" "$DEST" || { say "the new copy could not be moved to $DEST, which something else may have taken, so nothing was replaced"; exit 1; }
 published=true
 say "installed $version into $DEST"
-say "to switch it on, add $DEST/claude-settings.json to your Claude Code settings: see the README's Switching it on"
+say "to switch it on for a project: $DEST/bin/claude-sandbox enable <project>, then configure it: see the README"
 
 # The prefix and the guard refuse every Bash call under a bash older than 5, and they get the one
 # #!/usr/bin/env bash finds, on this terminal's PATH for a Claude Code started from it. Last, and

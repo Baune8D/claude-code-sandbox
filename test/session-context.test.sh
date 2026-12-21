@@ -5,12 +5,12 @@
 #
 #     bash test/session-context.test.sh
 #
-# The hook reads a policy and developer settings of the suite's own, so that what it says about
-# them can be checked against them.
+# The hook reads managed and user settings of the suite's own, for a project of the suite's own, so
+# that what it says about them can be checked against them.
 
 set -u
 # A session of another account sets CLAUDE_CONFIG_DIR for everything it starts; the cases name their own.
-unset CLAUDE_CONFIG_DIR
+unset CLAUDE_CONFIG_DIR CC_SANDBOX_PROJECT CC_SANDBOX_CLAUDE_JSON
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PASS=0
@@ -31,16 +31,22 @@ check() {
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 ENV_FILE="$WORK/env"
-# The policy opens only ~/Code and a folder of the suite's own for writing, so that a configuration
-# folder beside that folder counts as one commands cannot write, wherever TMPDIR is.
+# The managed settings are the example configuration, opening only ~/Code and a folder of the suite's
+# own for writing, so that a configuration folder beside that folder counts as one commands cannot
+# write, wherever TMPDIR is. The user's settings add to it.
+mkdir -p "$WORK/managed" "$WORK/proj" && git init -q "$WORK/proj"
 jq --arg writable "$WORK/writable" '.sandbox.filesystem.allowWrite = ["~/Code", $writable] | .sandbox.filesystem.denyRead = ["/Users", "/Volumes"]' \
-    "$ROOT/policy/settings.json" > "$WORK/policy.json"
+    "$ROOT/examples/macos-developer.json" > "$WORK/managed/managed-settings.json"
 printf '{"sandbox": {"filesystem": {"allowWrite": ["~/work"]}}}\n' > "$WORK/user-settings.json"
-export CC_SANDBOX_POLICY="$WORK/policy.json" CC_SANDBOX_USER_SETTINGS="$WORK/user-settings.json"
-OUT=$(CLAUDE_ENV_FILE="$ENV_FILE" bash "$ROOT/hooks/session-context.sh")
+export CC_SANDBOX_MANAGED_DIR="$WORK/managed" CC_SANDBOX_USER_SETTINGS="$WORK/user-settings.json"
+PROJ=$(cd "$WORK/proj" && pwd -P)
+SHORT_PROJ=${PROJ/#$HOME/\~}
+# hook <env file> [copy] — the session hook of the checkout or a copy, run in the suite's project.
+hook() { (cd "$PROJ" && CLAUDE_ENV_FILE="$1" bash "${2:-$ROOT}/hooks/session-context.sh"); }
+OUT=$(hook "$ENV_FILE")
 CONTEXT=$(jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$OUT" 2>/dev/null)
 WRITE_LINE=$(grep -F 'Writing is open' <<<"$CONTEXT")
-CLOSED_LINE=${WRITE_LINE##*"What the sandbox's policy closes"}
+CLOSED_LINE=${WRITE_LINE##*"What the configuration closes"}
 
 has() { [[ $1 == *"$2"* ]]; }
 lacks() { [[ $1 != *"$2"* ]]; }
@@ -65,28 +71,27 @@ check "it says to try a command in the sandbox first, whatever a tool's guide sa
 # shellcheck disable=SC2088  # the text the model reads, not a path to expand
 check "it says writing is open in ~/.claude/jobs" has "$WRITE_LINE" '~/.claude/jobs'
 # shellcheck disable=SC2088  # the text the model reads, not a path to expand
-check "and in what the policy's allowWrite opens, then what the developer's settings add" has "$WRITE_LINE" "Writing is open in ~/Code, $WORK/writable, ~/work,"
-check "it says reading is closed where the policy's denyRead closes it" has "$CONTEXT" 'Reading is closed under /Users, /Volumes,'
+check "and in what allowWrite opens, the user's settings first, the lowest layer" has "$WRITE_LINE" "Writing is open in ~/work, ~/Code, $WORK/writable,"
+check "it says reading is closed where denyRead closes it" has "$CONTEXT" 'Reading is closed under /Users, /Volumes,'
 check "it no longer says the folder a command runs in is writable" lacks "$WRITE_LINE" "the checkout the command runs in"
 
-# shellcheck disable=SC2088  # the text the model reads, not a path to expand
-check "it names a file the policy closes" has "$CLOSED_LINE" "~/.gitconfig"
-check "it says all of .claude, .mcp.json and .git/hooks can be written" has "$WRITE_LINE" "all of .claude, .mcp.json and .git/hooks included"
+check "it says the project's settings files stay closed" has "$CLOSED_LINE" "so do the project's .claude/settings.json and .claude/settings.local.json"
+check "and what sandbox-runtime keeps closed below a command's folder unless a preset opens it" has "$CLOSED_LINE" ".git/hooks, .gitmodules, .claude/commands and agents, .mcp.json, .idea, .vscode and the shell startup files closed unless a preset opens them"
+check "and the presets in effect" has "$CLOSED_LINE" "Presets in effect: sysv-semaphores, sysctl-read, process-signals, ps, dotnet, chromium, git, ide-folders, claude-folders."
 NETWORK_LINE=$(grep -F 'Network goes through' <<<"$CONTEXT")
 check "it says names resolve in the sandbox" has "$NETWORK_LINE" "Names resolve"
 check "it says lookups do not go through the proxy" has "$NETWORK_LINE" "through macOS' resolver rather than the proxy"
 check "it says a direct connection reaches only localhost" has "$NETWORK_LINE" "a direct connection reaches only localhost"
 
-for opened in .git/config .idea .vscode .claude/skills .claude/hooks .claude/settings.json .claude/settings.local.json .mcp.json; do
-    check "it does not name $opened as closed" lacks "$CLOSED_LINE" "$opened"
-done
-
 # code cannot reach a running VS Code from the sandbox and exits 0 having opened nothing, so the
-# hook names the Launch Services call that does.
+# hook names the Launch Services call that does, which allowAppleEvents opens.
 IDE_LINE=$(grep -F 'To open a folder in an app' <<<"$CONTEXT")
 # shellcheck disable=SC2016  # the backticks are the markdown the model reads, not a substitution
 check "it says to open a folder with open -b" has "$IDE_LINE" '`open -b com.microsoft.VSCode <path>`'
 check "it says code opens nothing from the sandbox, though it exits 0" has "$IDE_LINE" "it exits 0 and opens nothing"
+jq '.sandbox.allowAppleEvents = false' "$WORK/managed/managed-settings.json" > "$WORK/no-events.json"
+mkdir -p "$WORK/no-events" && mv "$WORK/no-events.json" "$WORK/no-events/managed-settings.json"
+check "and leaves it out where Apple Events are closed, as open then fails" lacks "$(CC_SANDBOX_MANAGED_DIR="$WORK/no-events" hook "$WORK/no-events-env")" "open -b"
 
 # A call cannot remove the folder it starts in, and the sandbox is set before the command's own cd,
 # so a worktree is removed only after a call of its own has left it.
@@ -96,16 +101,16 @@ check "it says to cd out of a worktree in a call of its own before removing it" 
 # shellcheck disable=SC2016  # the backticks are the markdown the model reads, not a substitution
 check "it says a cd in the same command does not help" has "$WORKTREE_LINE" 'a `cd` at the start of the same command does not help'
 
-# Where the policy is, so that a question about it is answered from it.
-check "it names the policy the helper reads" has "$CONTEXT" "The sandbox's policy is $WORK/policy.json"
-check "and where the developer's own additions go" has "$CONTEXT" "the developer's own additions in $WORK/user-settings.json"
+# Where the configuration comes from, so that a question about it is answered from it.
+check "it names the files the configuration comes from, for the session's project" has "$CONTEXT" "The sandbox's configuration for $SHORT_PROJ comes from $WORK/user-settings.json, $WORK/managed/managed-settings.json, merged"
+check "and that only the developer can change them" has "$CONTEXT" "Only the developer can change them"
 
 # Under another Claude Code configuration folder, the developer's settings and the jobs folder are
 # that folder's. The folder lies outside what the suite's policy lets commands write.
 mkdir -p "$WORK/config"
 printf '{"sandbox": {"filesystem": {"allowWrite": ["~/from-config"]}}}\n' > "$WORK/config/settings.json"
-IN_CONFIG=$(env -u CC_SANDBOX_USER_SETTINGS CLAUDE_CONFIG_DIR="$WORK/config/" CLAUDE_ENV_FILE="$WORK/config-env" bash "$ROOT/hooks/session-context.sh" | jq -r .hookSpecificOutput.additionalContext)
-check "under CLAUDE_CONFIG_DIR, it names that folder's settings as where the additions go" has "$IN_CONFIG" "the developer's own additions in $WORK/config/settings.json."
+IN_CONFIG=$( (unset CC_SANDBOX_USER_SETTINGS; CLAUDE_CONFIG_DIR="$WORK/config/" hook "$WORK/config-env") | jq -r .hookSpecificOutput.additionalContext)
+check "under CLAUDE_CONFIG_DIR, it names that folder's settings among the files it comes from" has "$IN_CONFIG" "comes from $WORK/config/settings.json,"
 # shellcheck disable=SC2088  # the text the model reads, not a path to expand
 check "and lists what they add" has "$IN_CONFIG" "~/from-config,"
 check "and names that folder's jobs folder as writable" has "$IN_CONFIG" "and in \$TMPDIR and $WORK/config/jobs, wherever"
@@ -114,16 +119,23 @@ check "and says ~/.claude, another account's, stays closed apart from what the f
 check "which a session of the default folder is not told" lacks "$CONTEXT" "belongs to another account"
 # A configuration folder where commands may write is one whose settings a command could have written.
 mkdir -p "$WORK/writable/config"
-IN_WRITABLE=$(env -u CC_SANDBOX_USER_SETTINGS CLAUDE_CONFIG_DIR="$WORK/writable/config" CLAUDE_ENV_FILE="$WORK/writable-env" bash "$ROOT/hooks/session-context.sh" | jq -r .hookSpecificOutput.additionalContext)
-check "a configuration folder where commands may write is not described from" lacks "$IN_WRITABLE" "The sandbox's policy is"
-check "and its settings add nothing to the text" has "$IN_WRITABLE" "Writing is open in the paths the policy's allowWrite lists,"
+IN_WRITABLE=$( (unset CC_SANDBOX_USER_SETTINGS; CLAUDE_CONFIG_DIR="$WORK/writable/config" hook "$WORK/writable-env") | jq -r .hookSpecificOutput.additionalContext)
+check "under a configuration folder where commands may write, it says the sandbox refuses commands, and why" has "$IN_WRITABLE" "refuses every Bash command and Claude's file tools in this session until it is configured for $SHORT_PROJ: the Claude Code configuration folder $WORK/writable/config lies where sandboxed commands may write"
+check "and its settings add nothing to the text" has "$IN_WRITABLE" "Writing is open in the paths the configuration's allowWrite lists,"
+check "nor is it described as where the configuration comes from" lacks "$IN_WRITABLE" "comes from"
 
-# A policy that cannot be read leaves the text naming the lists rather than their entries.
-printf 'not json\n' > "$WORK/broken.json"
-BROKEN=$(CC_SANDBOX_POLICY="$WORK/broken.json" CLAUDE_ENV_FILE="$WORK/broken-env" bash "$ROOT/hooks/session-context.sh" | jq -r .hookSpecificOutput.additionalContext)
-check "with a policy it cannot read, it names the policy's write list" has "$BROKEN" "Writing is open in the paths the policy's allowWrite lists,"
-check "and its read list" has "$BROKEN" "Reading is closed under the folders the policy's denyRead lists,"
-check "and does not say where a policy is" lacks "$BROKEN" "The sandbox's policy is"
+# Settings that cannot be read leave the text naming the lists rather than their entries, and saying
+# why the sandbox refuses.
+mkdir -p "$WORK/broken" && printf 'not json\n' > "$WORK/broken/managed-settings.json"
+BROKEN=$(CC_SANDBOX_MANAGED_DIR="$WORK/broken" hook "$WORK/broken-env" | jq -r .hookSpecificOutput.additionalContext)
+check "with settings it cannot read, it names the write list" has "$BROKEN" "Writing is open in the paths the configuration's allowWrite lists,"
+check "and the read list" has "$BROKEN" "Reading is closed under the folders the configuration's denyRead lists,"
+check "and says the sandbox refuses commands, and why" has "$BROKEN" "$WORK/broken/managed-settings.json is not valid JSON"
+# A configuration that closes no reads is one the sandbox refuses, and the hook says so.
+mkdir -p "$WORK/unconfigured"
+UNCONFIGURED=$(CC_SANDBOX_MANAGED_DIR="$WORK/unconfigured" hook "$WORK/unconfigured-env" | jq -r .hookSpecificOutput.additionalContext)
+check "with no layer closing reads, it says the sandbox refuses commands until configured" has "$UNCONFIGURED" "until it is configured for $SHORT_PROJ: no settings layer closes any reads"
+check "and where the developer configures it" has "$UNCONFIGURED" "They configure it in $SHORT_PROJ/.claude/settings.json or .claude/settings.local.json"
 
 # The hook puts the sandbox's bin folder on PATH for the developer's `! nosandbox`.
 # shellcheck disable=SC2016  # expanded by the inner bash, which gets the file as its argument
@@ -139,15 +151,15 @@ check "the advice for the developer's own commands follows the rest" test "$SHAR
 check "and the flag's advice is in the rest" has "$SHARED" '`dangerouslyDisableSandbox` parameter set to true'
 # shellcheck disable=SC2016  # the backticks are the markdown the model reads, not a substitution
 check "and so is the rule for Claude's own calls, whatever the PATH" has "$SHARED" 'Never start a Bash call of your own with `nosandbox`'
-check "and so is where the policy is" has "$SHARED" "The sandbox's policy is"
-NO_PATH=$(CLAUDE_ENV_FILE=/nonexistent/env bash "$ROOT/hooks/session-context.sh" | jq -r .hookSpecificOutput.additionalContext)
+check "and so is where the configuration comes from" has "$SHARED" "comes from"
+NO_PATH=$(hook /nonexistent/env | jq -r .hookSpecificOutput.additionalContext)
 check "where the PATH cannot be set, the context is the rest and the handoff" test "$NO_PATH" = "$SHARED"$'\n\n'"$HANDOFF"
 
 # Under /tmp, as a colon in TMPDIR would keep the folder off PATH for that reason instead.
 COPY=$(mktemp -d /tmp/session-context.XXXXXX) || { echo "FAIL could not create a folder for the copies"; exit 1; }
 if [[ $COPY != *:* ]] && cp -R "$ROOT/hooks" "$ROOT/bin" "$ROOT/lib" "$ROOT/package.json" "$COPY/" && chmod -x "$COPY/bin/nosandbox" &&
     [[ -f $COPY/bin/nosandbox && ! -x $COPY/bin/nosandbox ]]; then
-    NOT_RUNNABLE=$(CLAUDE_ENV_FILE="$COPY/env" bash "$COPY/hooks/session-context.sh" | jq -r .hookSpecificOutput.additionalContext)
+    NOT_RUNNABLE=$(hook "$COPY/env" "$COPY" | jq -r .hookSpecificOutput.additionalContext)
     check "where nosandbox cannot run, the context is the rest and the handoff" test "$NOT_RUNNABLE" = "$SHARED"$'\n\n'"$HANDOFF"
     check "and it does not put its folder on PATH" test ! -s "$COPY/env"
 else
@@ -157,7 +169,7 @@ fi
 # A colon in the folder would split it into two PATH entries.
 COLON="$COPY/sandbox:copy"
 if mkdir "$COLON" && cp -R "$ROOT/hooks" "$ROOT/bin" "$ROOT/lib" "$ROOT/package.json" "$COLON/" && [[ -x $COLON/bin/nosandbox ]]; then
-    IN_COLON=$(CLAUDE_ENV_FILE="$COPY/colon-env" bash "$COLON/hooks/session-context.sh" | jq -r .hookSpecificOutput.additionalContext)
+    IN_COLON=$(hook "$COPY/colon-env" "$COLON" | jq -r .hookSpecificOutput.additionalContext)
     check "installed under a folder with a colon, the context is the rest and the handoff" test "$IN_COLON" = "$SHARED"$'\n\n'"$HANDOFF"
     check "and it does not put its folder on PATH" test ! -s "$COPY/colon-env"
 else

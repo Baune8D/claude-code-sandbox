@@ -55,19 +55,19 @@ refuse() {
 
 # shellcheck source=SCRIPTDIR/../lib/helper-client.sh disable=SC1091  # the client is checked on its own
 . "$here/../lib/helper-client.sh" || refuse "could not load $here/../lib/helper-client.sh"
-{ read -r socket; read -r daemon; read -r node; read -r config_dir; } < <(helper_locations "$here")
+{ read -r socket; read -r daemon; read -r node; read -r config_dir; read -r project; } < <(helper_locations "$here" "$PWD")
 problem=$(helper_folder_check "$socket") || refuse "$problem"
 
 # jq is the system's, not whichever a folder on PATH that the sandbox may write offers.
 carried=false
 [[ -n ${__CLAUDE_CC_COMMAND_TEXT+set} ]] && carried=true
 body=$(/usr/bin/jq -cn --arg command "$cmd" --arg cwd "$PWD" --arg shell "$shell" \
-    --arg text "${__CLAUDE_CC_COMMAND_TEXT-}" --argjson carried "$carried" --arg session "${CLAUDE_CODE_SESSION_ID-}" --arg config "$config_dir" \
-    '{command: $command, cwd: $cwd, shell: $shell, commandText: (if $carried then $text else null end), sessionId: $session, configDir: $config}') ||
+    --arg text "${__CLAUDE_CC_COMMAND_TEXT-}" --argjson carried "$carried" --arg session "${CLAUDE_CODE_SESSION_ID-}" --arg config "$config_dir" --arg project "$project" \
+    '{command: $command, cwd: $cwd, shell: $shell, commandText: (if $carried then $text else null end), sessionId: $session, configDir: $config, project: $project}') ||
     refuse "could not describe the call to the sandbox helper"
 
 reply_file=$(mktemp "${socket%/*}/reply.XXXXXX") || refuse "could not create a reply file in ${socket%/*}"
-problem=$(helper_request "$socket" "$daemon" "$node" /wrap "$body" "$reply_file") || { rm -f "$reply_file"; refuse "$problem"; }
+problem=$(helper_request "$socket" "$daemon" "$node" /wrap "$body" "$reply_file" "$project") || { rm -f "$reply_file"; refuse "$problem"; }
 readarray -d '' -t reply < "$reply_file"
 rm -f "$reply_file"
 

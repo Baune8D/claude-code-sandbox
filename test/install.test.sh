@@ -27,9 +27,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The installed copy brings its own policy.
-mkdir -p "$FAKE_HOME/.claude" "$WORK/repo"
+# The installed copy reads no test variable, so the suite configures it as a user would: the example
+# configuration in the user's settings of the suite's home folder.
+mkdir -p "$FAKE_HOME/.claude" "$WORK/repo/.claude"
 git init -q "$WORK/repo"
+cp "$ROOT/examples/macos-developer.json" "$FAKE_HOME/.claude/settings.json"
 
 # check <name> <expected substring> <actual output>
 check() {
@@ -66,9 +68,10 @@ bash_call() {
     printf -v q '%q' "$1"
     (cd "$WORK/repo" && env -u CLAUDE_PROJECT_DIR HOME="$FAKE_HOME" "$DEST/bin/claude-sandbox-prefix" "eval $q < /dev/null && pwd -P >| $WORK/cwd" 2>&1)
 }
-# socket_of <config dir> — the installed prefix's socket for that configuration folder, under the
-# suite's home folder.
-socket_of() { HOME="$FAKE_HOME" bash -c '. "$1"; helper_socket "$2"' _ "$ROOT/lib/helper-client.sh" "$1"; }
+# socket_of <config dir> — the installed prefix's socket for the repository of that configuration
+# folder, under the suite's home folder.
+REPO_REAL=$(cd "$WORK/repo" && pwd -P)
+socket_of() { HOME="$FAKE_HOME" bash -c '. "$1"; helper_socket "$2" "$3"' _ "$ROOT/lib/helper-client.sh" "$1" "$REPO_REAL"; }
 SOCKET=$(socket_of "$FAKE_HOME/.claude")
 helper_pid() { cat "$SOCKET.pid" 2>/dev/null; }
 
@@ -87,25 +90,26 @@ exactly "under Apple's bash, it ends by saying to install bash 5 with Homebrew" 
 check "a call through the installed prefix runs" "installed ok" "$(bash_call 'echo installed ok')"
 check "in the sandbox" "Operation not permitted" "$(bash_call "touch $(printf %q "$REAL_HOME/zz-cc-sandbox-install-probe-$$")")"
 check "on a helper run by the installed Node" "$DEST/node/bin/node" "$(ps -o command= -p "$(helper_pid)")"
-check "an installed copy ignores the variables that move the socket, the helper and the policy" "still runs" \
-    "$(CC_SANDBOX_SOCKET="$WORK/elsewhere.sock" CC_SANDBOX_DAEMON=/nonexistent CC_SANDBOX_POLICY=/nonexistent bash_call 'echo still runs')"
+check "an installed copy ignores the variables that move the socket, the helper and its settings" "still runs" \
+    "$(CC_SANDBOX_SOCKET="$WORK/elsewhere.sock" CC_SANDBOX_DAEMON=/nonexistent CC_SANDBOX_MANAGED_DIR="$WORK/nowhere" CC_SANDBOX_USER_SETTINGS=/nonexistent CC_SANDBOX_CLAUDE_JSON=/nonexistent bash_call 'echo still runs')"
 check "and creates no socket where they point" "absent" "$([[ -e $WORK/elsewhere.sock ]] && echo present || echo absent)"
 
 # A session under another Claude Code configuration folder, as an account of claude-code-accounts
-# runs, reaches a helper of its own, on that folder's socket. The suite's home folder lies in the
-# per-user temporary folder, which the shipped policy lets commands write, and the sandbox takes no
-# settings from a configuration folder there, so a policy of the user's own closes it for this case.
+# runs, reaches a helper of its own, on that folder's socket, with that folder's settings. The suite's
+# home folder lies in the per-user temporary folder, and the sandbox takes no settings from a
+# configuration folder whose settings open that folder for writing.
 mkdir -p "$FAKE_HOME/.claude-other"
-check "a configuration folder where commands may write is refused" "lies where sandboxed commands may write" \
+check "a configuration folder without settings refuses, as nothing closes reads" "no settings layer closes any reads" \
     "$(CLAUDE_CONFIG_DIR="$FAKE_HOME/.claude-other" bash_call 'echo other account')"
-mkdir -p "$FAKE_HOME/.config/claude-code-sandbox"
-jq '.sandbox.filesystem.allowWrite -= ["/private/var/folders"]' "$DEST/policy/settings.json" > "$FAKE_HOME/.config/claude-code-sandbox/policy.json"
+cp "$ROOT/examples/macos-developer.json" "$FAKE_HOME/.claude-other/settings.json"
+check "one whose settings let commands write it is refused" "lies where sandboxed commands may write" \
+    "$(CLAUDE_CONFIG_DIR="$FAKE_HOME/.claude-other" bash_call 'echo other account')"
+jq '.sandbox.filesystem.allowWrite -= ["/private/var/folders"]' "$ROOT/examples/macos-developer.json" > "$FAKE_HOME/.claude-other/settings.json"
 check "a call under another configuration folder runs" "other account" "$(CLAUDE_CONFIG_DIR="$FAKE_HOME/.claude-other" bash_call 'echo other account')"
 other_pid=$(cat "$(socket_of "$FAKE_HOME/.claude-other").pid" 2>/dev/null)
 check "on a helper of its own" "own" "$([[ -n $other_pid && $other_pid != "$(helper_pid)" ]] && echo own || echo "shared: $other_pid")"
 check "which serves that folder, while the first one still serves ~/.claude" "both running" \
     "$(kill -0 "$other_pid" 2>/dev/null && kill -0 "$(helper_pid)" 2>/dev/null && echo both running)"
-rm -r "$FAKE_HOME/.config/claude-code-sandbox"
 
 # guard <mode> — the installed guard as Claude Code runs it.
 guard() {
@@ -116,11 +120,11 @@ guard() {
 check "the installed guard lets a call through" "exit 0" "$(CLAUDE_CODE_SHELL_PREFIX="$DEST/bin/claude-sandbox-prefix" guard pre-tool)"
 check "it refuses without the prefix" "exit 2" "$(env -u CLAUDE_CODE_SHELL_PREFIX bash -c "$(declare -f guard); WORK='$WORK' FAKE_HOME='$FAKE_HOME' DEST='$DEST' guard pre-tool")"
 
-# The suite's folders are all under the per-user temporary folder, which the policy opens for
-# writing, so a refusal there is the protection of the copy and the policy folder, not the policy.
-check "a sandboxed call cannot write into the installed copy, though the policy opens the folder it is in" "Operation not permitted" \
+# The suite's folders are all under the per-user temporary folder, which the configuration opens for
+# writing, so a refusal there is the protection of the copy and the project's settings.
+check "a sandboxed call cannot write into the installed copy, though the configuration opens the folder it is in" "Operation not permitted" \
     "$(bash_call "touch $(printf %q "$DEST/zz-probe")")"
-check "nor create the user's policy folder" "Operation not permitted" "$(bash_call 'mkdir -p ~/.config/claude-code-sandbox')"
+check "nor the project's settings files" "Operation not permitted" "$(bash_call ': >> .claude/settings.json')"
 check "while the rest of the home folder the suite gives it can be written" "written" "$(bash_call 'mkdir -p ~/.config/other && echo written')"
 # file_check <tool> <path> — the installed file check as Claude Code runs it.
 file_check() {
@@ -128,17 +132,42 @@ file_check() {
         env HOME="$FAKE_HOME" "$DEST/bin/claude-sandbox-file-check" 2>&1
     echo "exit $?"
 }
-check "the installed file check keeps Claude's Write out of the copy" "exit 2" "$(file_check Write "$DEST/policy/settings.json")"
-check "and out of the user's policy folder" "exit 2" "$(file_check Write "$FAKE_HOME/.config/claude-code-sandbox/policy.json")"
+check "the installed file check keeps Claude's Write out of the copy" "exit 2" "$(file_check Write "$DEST/lib/policy.ts")"
+check "and out of the project's settings" "exit 2" "$(file_check Write "$WORK/repo/.claude/settings.local.json")"
 check "while it lets a write to the repository through" "exit 0" "$(file_check Write "$WORK/repo/README.md")"
 
-# A policy of the user's own replaces the shipped one whole: without the per-user temporary folder in
-# its allowWrite, the repository there cannot be written.
-mkdir -p "$FAKE_HOME/.config/claude-code-sandbox"
-jq '.sandbox.filesystem.allowWrite -= ["/private/var/folders"]' "$DEST/policy/settings.json" > "$FAKE_HOME/.config/claude-code-sandbox/policy.json"
-check "a policy in the user's policy folder replaces the shipped one" "Operation not permitted" "$(bash_call 'touch own-policy-probe')"
-rm -r "$FAKE_HOME/.config/claude-code-sandbox"
-check "and without it the shipped one applies again" "written" "$(bash_call 'touch own-policy-probe && echo written')"
+# No configuration ships with the sandbox: without the user's settings it refuses, and their changes
+# count from the next call.
+mv "$FAKE_HOME/.claude/settings.json" "$WORK/user-settings.json"
+check "without a configuration that closes reads, the installed copy refuses every call" "no settings layer closes any reads" "$(bash_call 'echo ran')"
+check "and its file check every file tool" "exit 2" "$(file_check Read "$WORK/repo/README.md")"
+jq '.sandbox.filesystem.allowWrite -= ["/private/var/folders"]' "$WORK/user-settings.json" > "$FAKE_HOME/.claude/settings.json"
+check "the user's settings configure it from the next call: without the temporary folder, the repository there cannot be written" "Operation not permitted" \
+    "$(bash_call 'touch own-settings-probe')"
+cp "$WORK/user-settings.json" "$FAKE_HOME/.claude/settings.json"
+check "and with it, it can" "written" "$(bash_call 'touch own-settings-probe && echo written')"
+
+# claude-sandbox enable writes the activation into the project's settings.local.json, which the
+# user's own other settings there survive, and disable takes it out again.
+printf '{"permissions": {"allow": ["Bash(make test)"]}, "sandbox": {"excludedCommands": ["make test"]}}\n' > "$WORK/repo/.claude/settings.local.json"
+out=$(HOME="$FAKE_HOME" "$DEST/bin/claude-sandbox" enable "$WORK/repo/.claude" 2>&1)
+local_settings=$(cat "$WORK/repo/.claude/settings.local.json")
+check "claude-sandbox enable switches it on for the folder's project" "Switched the sandbox on for $REPO_REAL" "$out"
+exactly "naming the installed prefix, its links resolved" "$(cd "$DEST/bin" && pwd -P)/claude-sandbox-prefix" "$(jq -r .env.CLAUDE_CODE_SHELL_PREFIX <<<"$local_settings")"
+exactly "and the project, wherever a call runs" "$REPO_REAL" "$(jq -r .env.CC_SANDBOX_PROJECT <<<"$local_settings")"
+exactly "with the guard's hooks" '["prompt"]' "$(jq -c '.hooks.UserPromptSubmit[0].hooks[0].args' <<<"$local_settings")"
+exactly "and keeping what the file held" '["Bash(make test)"] ["make test"] false' \
+    "$(jq -c '.permissions.allow' <<<"$local_settings") $(jq -c '.sandbox.excludedCommands' <<<"$local_settings") $(jq -c '.sandbox.enabled' <<<"$local_settings")"
+HOME="$FAKE_HOME" "$DEST/bin/claude-sandbox" enable "$WORK/repo" > /dev/null
+exactly "enabling twice adds nothing twice" "1" "$(jq '.hooks.UserPromptSubmit | length' "$WORK/repo/.claude/settings.local.json")"
+status=$(HOME="$FAKE_HOME" "$DEST/bin/claude-sandbox" status "$WORK/repo" 2>&1)
+check "claude-sandbox status names where it is switched on" "switched on in:    $REPO_REAL/.claude/settings.local.json" "$status"
+check "and that the project's settings do not count until Claude Code trusts it" "trusted:           no" "$status"
+check "and what it reads" "denyRead:          /Users, /Volumes" "$status"
+HOME="$FAKE_HOME" "$DEST/bin/claude-sandbox" disable "$WORK/repo" > /dev/null
+exactly "claude-sandbox disable takes the activation out and leaves the rest" \
+    '{"permissions":{"allow":["Bash(make test)"]},"sandbox":{"excludedCommands":["make test"]}}' "$(jq -c . "$WORK/repo/.claude/settings.local.json")"
+
 
 settings=$(cat "$DEST/claude-settings.json")
 check "it writes the Claude Code settings that switch it on, naming the installed prefix" "\"CLAUDE_CODE_SHELL_PREFIX\": \"$DEST/bin/claude-sandbox-prefix\"" "$settings"

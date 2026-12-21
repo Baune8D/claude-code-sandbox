@@ -17,7 +17,6 @@
         { "mode": "deny", "path": "~/.bash_history" },
         { "mode": "deny", "path": "~/.cargo/credentials" },
         { "mode": "deny", "path": "~/.cargo/credentials.toml" },
-        { "mode": "deny", "path": "~/.claude.json" },
         { "mode": "deny", "path": "~/.config/gcloud" },
         { "mode": "deny", "path": "~/.config/git/credentials" },
         { "mode": "deny", "path": "~/.git-credentials" },
@@ -34,6 +33,9 @@
     },
     "enableWeakerNetworkIsolation": true,
     "excludedCommands": [],
+    "seatbelt": {
+      "presets": ["sysv-semaphores", "sysctl-read", "process-signals", "ps", "dotnet", "chromium", "git", "ide-folders", "claude-folders"]
+    },
     "filesystem": {
       "allowRead": [
         "~/.bun",
@@ -122,7 +124,6 @@
       ],
       "denyWrite": [
         "~/.aws",
-        "~/.claude.json",
         "~/.config/gcloud",
         "~/.config/gh",
         "~/.config/git/config",

@@ -1,35 +1,30 @@
 // node --test test/policy.test.ts
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import {
-  OPENED_IN_CHECKOUTS,
   WRITE_OPERATIONS,
   buildConfig,
   configDirOf,
   configDirProblem,
   denyFilter,
-  exclusionPatterns,
   expandHome,
   extraRules,
-  forConfigDir,
   injectRules,
-  policyProblem,
-  projectSettingsFiles,
   readRefusal,
   ruleTargets,
   searchRefusal,
   socketProblem,
-  withDeveloperSettings,
   writeRefusal,
 } from '../lib/policy.ts';
 import type { SandboxSettings } from '../lib/policy.ts';
+import { PRESETS } from '../lib/presets.ts';
 
 const HOME = '/Users/dev';
 // What every configuration adds to the credential files for the default configuration folder.
 const CLAUDE_DENIES = [
   { mode: 'deny' as const, path: `${HOME}/.claude/.claude.json` },
+  { mode: 'deny' as const, path: `${HOME}/.claude.json` },
   { mode: 'deny' as const, path: `${HOME}/.claude/backups` },
 ];
 
@@ -68,7 +63,7 @@ const POLICY = {
 // A path list entry is a string or { path, literal }; the tests compare the paths.
 const paths = (entries: readonly (string | { path: string })[] = []) => entries.map(e => (typeof e === 'string' ? e : e.path));
 
-const build = (policy = POLICY, cwd = `${HOME}/Code/repo/sub`) => buildConfig(policy, { cwd, home: HOME });
+const build = (policy: SandboxSettings = POLICY, cwd = `${HOME}/Code/repo/sub`) => buildConfig(policy, { cwd, home: HOME });
 
 describe('expandHome', () => {
   it('expands a leading ~ and nothing else', () => {
@@ -183,8 +178,35 @@ describe('buildConfig', () => {
     assert.deepEqual(own, []);
   });
 
-  it("lets git write its configuration, through sandbox-runtime's own switch", () => {
-    assert.equal(build().config.filesystem.allowGitConfig, true);
+  it("lets git write its configuration only with the git preset, through sandbox-runtime's own switch", () => {
+    assert.equal(build().config.filesystem.allowGitConfig, false);
+    const withGit: SandboxSettings = { sandbox: { ...POLICY.sandbox, seatbelt: { presets: ['git'] } } };
+    assert.equal(build(withGit).config.filesystem.allowGitConfig, true);
+  });
+
+  it("adds a preset's Mach services and hands on its rules, what it opens below a call's folder and what it creates there", () => {
+    const built = build({ sandbox: { ...POLICY.sandbox, seatbelt: { presets: ['chromium', 'claude-folders'], rules: ['(allow ipc-sysv-sem)'] } } });
+    assert.ok(built.config.network.allowMachLookup?.includes('com.google.Chrome.MachPortRendezvousServer.*'));
+    assert.ok(built.config.network.allowMachLookup?.includes('com.apple.FSEvents'));
+    assert.deepEqual(built.presetRules, [PRESETS.chromium?.rules]);
+    assert.deepEqual(built.checkout, PRESETS['claude-folders']?.checkout);
+    assert.deepEqual(built.create, ['.claude']);
+    assert.deepEqual(built.rawRules, ['(allow ipc-sysv-sem)']);
+  });
+
+  it('closes the files closeWrites names to writes, without opening them to reads', () => {
+    const settingsFile = `${HOME}/Code/repo/.claude/settings.json`;
+    const built = buildConfig(POLICY, { cwd: '/var/empty', home: HOME, closeWrites: [settingsFile] });
+    assert.deepEqual(built.config.filesystem.denyWrite.at(-1), { path: settingsFile, literal: true });
+    assert.deepEqual(built.writeDenies.at(-1), { path: settingsFile, literal: true });
+    assert.equal(built.config.filesystem.allowRead?.some(e => typeof e !== 'string' && e.path === settingsFile), false);
+    const check = { home: HOME, resolve: (p: string) => p, resolveTarget: (p: string) => p };
+    assert.notEqual(writeRefusal(built, settingsFile, check), null);
+    assert.equal(writeRefusal(built, `${HOME}/Code/repo/.claude/skills/x/SKILL.md`, check), null);
+  });
+
+  it('hands the credential files on, home expanded, to be stated again after every rule', () => {
+    assert.deepEqual(build().readDenies, [`${HOME}/.aws`, ...CLAUDE_DENIES.map(d => d.path)]);
   });
 
   it('keeps no git file closed of its own', () => {
@@ -234,8 +256,9 @@ describe('the Claude Code configuration folder', () => {
   it('is opened for reading, with its login file and backups closed as credential files', () => {
     const { config } = built();
     assert.deepEqual(config.filesystem.allowRead?.at(-1), { path: dir, literal: true });
-    assert.deepEqual(config.credentials?.files?.slice(-2), [
+    assert.deepEqual(config.credentials?.files?.slice(-3), [
       { mode: 'deny', path: `${dir}/.claude.json` },
+      { mode: 'deny', path: `${HOME}/.claude.json` },
       { mode: 'deny', path: `${dir}/backups` },
     ]);
   });
@@ -263,16 +286,13 @@ describe('the Claude Code configuration folder', () => {
     assert.equal(configDirOf(dir, HOME), dir);
   });
 
-  it('is where a relative path in the developer settings starts from', () => {
-    const merged = withDeveloperSettings(POLICY, { sandbox: { filesystem: { allowRead: ['notes'] } } }, HOME, dir);
-    assert.equal(merged.sandbox?.filesystem?.allowRead?.at(-1), `${dir}/notes`);
-  });
-
   describe("and ~/.claude, the default folder, another account's", () => {
     const check = { home: HOME, resolve: (p: string) => p, resolveTarget: (p: string) => p };
     const linked = [`${HOME}/.claude/skills/shared`, `${HOME}/.claude/CLAUDE.md`];
-    // As the helper builds it: the policy moved to the folder, and what the folder links into ~/.claude.
-    const under = () => buildConfig(forConfigDir(POLICY, dir, HOME), { cwd: '/var/empty', home: HOME, configDir: dir, linked });
+    // As the helper builds it, for a configuration that does not open ~/.claude itself, with what the
+    // folder links into ~/.claude.
+    const notOpening: SandboxSettings = { sandbox: { ...POLICY.sandbox, filesystem: { ...POLICY.sandbox.filesystem, allowRead: ['~/Code'] } } };
+    const under = () => buildConfig(notOpening, { cwd: '/var/empty', home: HOME, configDir: dir, linked });
 
     it('is closed to reads under another folder, as a denyRead entry that an allowRead inside it opens again', () => {
       assert.deepEqual(under().config.filesystem.denyRead.at(-1), { path: `${HOME}/.claude`, literal: true });
@@ -291,35 +311,6 @@ describe('the Claude Code configuration folder', () => {
       const own = buildConfig(POLICY, { cwd: '/var/empty', home: HOME });
       assert.equal(own.config.filesystem.denyRead.some(entry => typeof entry !== 'string' && entry.path === `${HOME}/.claude`), false);
       assert.equal(readRefusal(own, `${HOME}/.claude/projects/p/s.jsonl`, check), null);
-    });
-  });
-
-  describe('forConfigDir', () => {
-    const policy: SandboxSettings = {
-      sandbox: {
-        credentials: { files: [{ mode: 'deny', path: '~/.claude/ide' }, { mode: 'deny', path: '~/.claude.json' }] },
-        filesystem: {
-          allowRead: ['~/.claude', '~/Code', '~/.claude-other'],
-          denyRead: ['/Users', `${HOME}/.claude/daemon`],
-          denyWrite: ['~/.claude/settings.json'],
-        },
-      },
-    };
-
-    it("moves what the policy says of ~/.claude to the session's folder", () => {
-      const moved = forConfigDir(policy, dir, HOME);
-      const fs = moved.sandbox?.filesystem ?? {};
-      const files = moved.sandbox?.credentials?.files;
-      assert.deepEqual(fs.allowRead, [dir, '~/Code', '~/.claude-other']);
-      assert.deepEqual(fs.denyRead, ['/Users', `${dir}/daemon`]);
-      assert.deepEqual(fs.denyWrite, [`${dir}/settings.json`]);
-      assert.deepEqual(files, [{ mode: 'deny', path: `${dir}/ide` }, { mode: 'deny', path: '~/.claude.json' }]);
-    });
-
-    it('leaves the policy as it is for ~/.claude, and the policy it was given untouched', () => {
-      assert.equal(forConfigDir(policy, `${HOME}/.claude`, HOME), policy);
-      forConfigDir(policy, dir, HOME);
-      assert.deepEqual(policy.sandbox?.filesystem?.allowRead, ['~/.claude', '~/Code', '~/.claude-other']);
     });
   });
 
@@ -355,7 +346,7 @@ describe('the helper folder', () => {
 });
 
 describe('the protected paths', () => {
-  // As the helper and the file check pass them: the user's policy folder and the installed copy.
+  // As the helper and the file check pass the installed copy; two, to show the order.
   const protect = [`${HOME}/.config/claude-code-sandbox`, `${HOME}/.local/share/claude-code-sandbox`];
   const policy: SandboxSettings = { ...POLICY, sandbox: { ...POLICY.sandbox, filesystem: { ...POLICY.sandbox.filesystem, allowWrite: ['~/.config', '~/.local'] } } };
   const built = () => buildConfig(policy, { cwd: '/var/empty', home: HOME, helperFolder: `${HOME}/.cache/claude-sandbox`, protect });
@@ -701,68 +692,6 @@ describe('the file check, beyond one path', () => {
   });
 });
 
-describe('policyProblem', () => {
-  const ok = { sandbox: { filesystem: { denyRead: ['/Users'] }, network: { allowedDomains: [] } } };
-
-  it('accepts a policy with read denies and a domain list', () => {
-    assert.equal(policyProblem(ok), null);
-    assert.equal(policyProblem(POLICY), null);
-  });
-
-  it('accepts the policy that comes with the sandbox, which holds only what the helper reads', () => {
-    const shipped = JSON.parse(readFileSync(new URL('../policy/settings.json', import.meta.url), 'utf8')) as SandboxSettings;
-    assert.equal(policyProblem(shipped), null);
-    assert.deepEqual(Object.keys(shipped), ['sandbox']);
-    for (const claudeCodesOwn of ['enabled', 'failIfUnavailable', 'autoAllowBashIfSandboxed', 'allowUnsandboxedCommands']) {
-      assert.equal(claudeCodesOwn in (shipped.sandbox ?? {}), false, `sandbox.${claudeCodesOwn} belongs in Claude Code's own settings`);
-    }
-  });
-
-  it('refuses a policy whose settings sit one level deeper', () => {
-    assert.equal(policyProblem({ settings: ok }), 'it has no sandbox settings');
-  });
-
-  it('refuses a policy without read denies, which would leave every file readable', () => {
-    assert.equal(policyProblem({ sandbox: { filesystem: {}, network: { allowedDomains: [] } } }), 'it has no sandbox.filesystem.denyRead list');
-    assert.equal(policyProblem({ sandbox: { filesystem: { denyRead: [] }, network: { allowedDomains: [] } } }), 'it has no sandbox.filesystem.denyRead list');
-  });
-
-  it('refuses a policy without a domain list', () => {
-    assert.equal(policyProblem({ sandbox: { filesystem: { denyRead: ['/Users'] } } }), 'it has no sandbox.network.allowedDomains list');
-  });
-
-  it('refuses deniedLocalPorts that is not a list of ports', () => {
-    const ports = (deniedLocalPorts: unknown) => ({ sandbox: { ...ok.sandbox, network: { ...ok.sandbox.network, deniedLocalPorts } } });
-    assert.equal(policyProblem(ports([1, 15003, 65535])), null);
-    for (const bad of ['15003', ['15003'], [0], [65536], [150.03], [null]]) {
-      assert.equal(policyProblem(ports(bad)), 'its sandbox.network.deniedLocalPorts is not a list of ports', JSON.stringify(bad));
-    }
-  });
-
-  it('refuses permissions.deny that is not a list of rules', () => {
-    assert.equal(policyProblem({ ...ok, permissions: { deny: 'Read(~/.aws)' } }), 'its permissions.deny is not a list of rules');
-    assert.equal(policyProblem({ ...ok, permissions: [] }), 'its permissions are not an object');
-  });
-
-  it('refuses credentials whose variables or files are not lists of entries, each denied or masked', () => {
-    const withCredentials = (credentials: unknown) => ({ sandbox: { ...ok.sandbox, credentials } });
-    assert.equal(policyProblem(withCredentials({ envVars: [{ name: 'GH_TOKEN', mode: 'mask' }] })), null);
-    assert.equal(policyProblem(withCredentials({ files: [] })), null);
-    assert.equal(policyProblem(withCredentials({ files: [{ path: '~/.aws', mode: 'deny' }] })), null);
-    assert.equal(policyProblem(withCredentials([])), 'its sandbox.credentials is not an object');
-    for (const files of [{ path: '~/.aws', mode: 'deny' }, ['~/.aws'], [{ path: '~/.aws' }], [{ path: '~/.aws', mode: 'hide' }], [{ path: '', mode: 'deny' }], [{ mode: 'deny' }]]) {
-      assert.equal(policyProblem(withCredentials({ files })), 'its sandbox.credentials.files is not a list of files, each with a path and mode deny or mask');
-    }
-    for (const envVars of [{ name: 'GH_TOKEN', mode: 'deny' }, 'GH_TOKEN', [{ mode: 'deny' }], ['GH_TOKEN'], [{ name: 'GH_TOKEN' }], [{ name: 'GH_TOKEN', mode: 'hide' }], [{ name: 'GH_TOKEN ', mode: 'deny' }], [{ name: '1TOKEN', mode: 'deny' }], [{ name: '', mode: 'deny' }]]) {
-      assert.equal(policyProblem(withCredentials({ envVars })), 'its sandbox.credentials.envVars is not a list of variables, each with a variable name and mode deny or mask');
-    }
-  });
-
-  it('refuses what is not a policy at all', () => {
-    for (const v of [null, [], 'x', 1]) assert.equal(policyProblem(v), 'it has no sandbox settings');
-  });
-});
-
 describe('socketProblem', () => {
   const real = (p: string) => p.replace(/^\/tmp(?=\/|$)/, '/private/tmp');
   const withSockets = (allowUnixSockets: string[]) => ({ ...build().config, network: { ...build().config.network, allowUnixSockets } });
@@ -792,40 +721,50 @@ describe('socketProblem', () => {
 
 describe('extraRules', () => {
   const roots = ['/Users/dev/Code/repo', '/Users/dev/Code/odd "name"'];
-  const rules = extraRules(roots, '; base rules\n(allow ipc-sysv-sem)');
+  const checkout = [...(PRESETS.git?.checkout ?? []), ...(PRESETS['ide-folders']?.checkout ?? []), ...(PRESETS['claude-folders']?.checkout ?? [])];
+  const create = ['.git', '.claude'];
+  const rules = extraRules({ roots, presetRules: ['(allow ipc-sysv-sem)'], checkout, create });
 
-  it('starts with the static rules file', () => {
-    assert.ok(rules.startsWith('; base rules\n(allow ipc-sysv-sem)\n'));
+  it("starts with the presets' rules", () => {
+    assert.ok(rules.startsWith("; The configuration's presets.\n(allow ipc-sysv-sem)\n"), rules);
   });
 
-  it('lets every checkout create its .claude and its .git, and nothing more', () => {
+  it('lets every checkout create what the presets name, and nothing more', () => {
     const line = rules.split('\n').find(l => l.startsWith('(allow file-write-create '));
     assert.ok(line);
     for (const root of roots) {
-      for (const name of ['.claude', '.git']) assert.ok(line.includes(`(literal ${JSON.stringify(`${root}/${name}`)})`), `${root}/${name}`);
+      for (const name of create) assert.ok(line.includes(`(literal ${JSON.stringify(`${root}/${name}`)})`), `${root}/${name}`);
     }
-    assert.equal(line.match(/\(literal /g)?.length, roots.length * 2, line);
+    assert.equal(line.match(/\(literal /g)?.length, roots.length * create.length, line);
   });
 
-  it("closes the policy's deniedLocalPorts to the command's own connections, right after the static rules", () => {
-    const lines = extraRules([], '; base', [], [15001, 15003]).split('\n');
-    assert.equal(lines[2], '(deny network-outbound (remote ip "localhost:15001") (remote ip "localhost:15003"))');
-    assert.equal(extraRules([], '; base').includes('network-outbound'), false);
+  it("closes deniedLocalPorts to the command's own connections, after the configuration's own rules", () => {
+    const lines = extraRules({ rawRules: ['(allow network-outbound (remote ip "localhost:15001"))'], closedPorts: [15001, 15003] }).split('\n');
+    const raw = lines.indexOf('(allow network-outbound (remote ip "localhost:15001"))');
+    const ports = lines.indexOf('(deny network-outbound (remote ip "localhost:15001") (remote ip "localhost:15003"))');
+    assert.ok(raw >= 0 && ports > raw, lines.join('\n'));
+    assert.equal(extraRules({}).includes('network-outbound'), false);
   });
 
   it('allows nothing at all without a root, since a rule with no path would allow it anywhere', () => {
-    const none = extraRules([], '; base', ['/Users/dev/.ssh']);
-    assert.deepEqual(none.split('\n').filter(l => l.startsWith('(allow')), []);
+    const none = extraRules({ checkout, create, writeDenies: ['/Users/dev/.ssh'] });
+    assert.deepEqual(
+      none.split('\n').filter(l => l.startsWith('(allow')),
+      [],
+    );
     assert.ok(none.includes('(deny '), none);
   });
 
   it("leaves sandbox-runtime's protection against moving a checkout, its .claude or its .git in place", () => {
-    assert.equal(rules.split('\n').some(l => l.startsWith('(allow file-write-unlink file-write-create ')), false);
+    assert.equal(
+      rules.split('\n').some(l => l.startsWith('(allow file-write-unlink file-write-create ')),
+      false,
+    );
   });
 
-  it('opens every listed path in every checkout, naming all three write operations', () => {
+  it('opens every path the presets name in every checkout, naming all three write operations', () => {
     const lines = rules.split('\n').filter(l => l.startsWith('(allow file-write*'));
-    assert.equal(lines.length, roots.length * OPENED_IN_CHECKOUTS.length);
+    assert.equal(lines.length, roots.length * checkout.length);
     for (const l of lines) assert.ok(l.startsWith(`(allow ${WRITE_OPERATIONS} (require-all (subpath `), l);
   });
 
@@ -833,25 +772,42 @@ describe('extraRules', () => {
     assert.ok(rules.includes('(subpath "/Users/dev/Code/odd \\"name\\"")'));
   });
 
-  it('states the managed write denies again at the end, so an opening cannot override them', () => {
-    const withDenies = extraRules(roots, '; base', ['/Users/dev/Code/repo/.git/hooks', '/**/.claude/settings.local.json']);
-    const last = withDenies.split('\n').at(-1) ?? '';
-    assert.ok(last.startsWith(`(deny ${WRITE_OPERATIONS} `), last);
-    assert.ok(last.includes('(subpath "/Users/dev/Code/repo/.git/hooks")'), last);
-    assert.ok(last.includes(String.raw`(regex #"^/(.*/)?\.claude/settings\.local\.json(/.*)?$")`), last);
+  it("states every write deny and every credential file again at the end, after the configuration's own rules", () => {
+    const out = extraRules({
+      roots,
+      checkout,
+      rawRules: ['(allow file-write* (subpath "/"))', '(allow file-read* (subpath "/"))'],
+      writeDenies: ['/Users/dev/Code/repo/.git/hooks', '/**/.claude/settings.local.json', { path: '/Users/dev/Code/repo/.claude/settings.json', literal: true }],
+      readDenies: ['/Users/dev/.aws', '/Users/dev/Library/Application Support/JetBrains/*/options/dataSources*.xml'],
+    }).split('\n');
+    const writes = out.at(-3) ?? '';
+    const reads = out.at(-1) ?? '';
+    assert.ok(out.indexOf('(allow file-read* (subpath "/"))') < out.length - 4, out.join('\n'));
+    assert.ok(writes.startsWith(`(deny ${WRITE_OPERATIONS} `), writes);
+    assert.ok(writes.includes('(subpath "/Users/dev/Code/repo/.git/hooks")'), writes);
+    assert.ok(writes.includes(String.raw`(regex #"^/(.*/)?\.claude/settings\.local\.json(/.*)?$")`), writes);
+    assert.ok(writes.includes('(subpath "/Users/dev/Code/repo/.claude/settings.json")'), writes);
+    assert.ok(reads.startsWith('(deny file-read* '), reads);
+    assert.ok(reads.includes('(subpath "/Users/dev/.aws")'), reads);
+    assert.ok(reads.includes(String.raw`(regex #"^/Users/dev/Library/Application Support/JetBrains/[^/]*/options/dataSources[^/]*\.xml(/.*)?$")`), reads);
   });
 
-  it('adds no deny when the policy has none', () => {
+  it('adds no deny when there is none', () => {
     assert.ok(!rules.includes('(deny '));
   });
 
   it('writes the regexes as raw strings', () => {
     assert.ok(rules.includes(String.raw`(regex #"/\.claude/(commands|agents)(/.*)?$")`));
   });
+
+  it('adds nothing for a configuration without presets, rules, ports or denies', () => {
+    assert.equal(extraRules({ roots }), '');
+  });
 });
 
-describe('OPENED_IN_CHECKOUTS', () => {
-  const opens = (path: string) => OPENED_IN_CHECKOUTS.some(rx => new RegExp(rx).test(path));
+describe("the presets' paths below a call's folder", () => {
+  const checkout = [...(PRESETS.git?.checkout ?? []), ...(PRESETS['ide-folders']?.checkout ?? []), ...(PRESETS['claude-folders']?.checkout ?? [])];
+  const opens = (path: string) => checkout.some(rx => new RegExp(rx).test(path));
 
   for (const p of [
     '/r/.idea',
@@ -868,18 +824,19 @@ describe('OPENED_IN_CHECKOUTS', () => {
     '/r/.gitmodules',
     '/r/sub/cloned/.gitmodules',
   ]) {
-    it(`opens ${p}`, () => assert.equal(opens(p), true));
+    it(`open ${p}`, () => assert.equal(opens(p), true));
   }
 
   // What sandbox-runtime keeps closed as Claude Code's sandbox does: .gitconfig, which git does not
   // read in a checkout of its own, and the shell and ripgrep startup files. git's own .git/config is
-  // opened through sandbox-runtime's allowGitConfig instead.
-  for (const p of ['/r/.git/config', '/r/.gitconfig', '/r/.bashrc', '/r/sub/.zshrc', '/r/.profile', '/r/.ripgreprc']) {
-    it(`leaves ${p} to sandbox-runtime`, () => assert.equal(opens(p), false));
+  // opened through sandbox-runtime's allowGitConfig instead, and the project's settings files stay
+  // closed whatever is opened.
+  for (const p of ['/r/.git/config', '/r/.gitconfig', '/r/.bashrc', '/r/sub/.zshrc', '/r/.profile', '/r/.ripgreprc', '/r/.claude/settings.json', '/r/.claude/settings.local.json']) {
+    it(`leave ${p} to sandbox-runtime`, () => assert.equal(opens(p), false));
   }
 
-  for (const p of ['/r/.git/objects/ab/cd', '/r/.git/configx', '/r/.ideas/x', '/r/x.idea', '/r/.claude/settings.local.json', '/r/.claude/commandsx', '/r/.gitmodules.bak', '/r/.mcp.json.bak', '/r/x.profile', '/r/.profile.d/x']) {
-    it(`leaves ${p} alone`, () => assert.equal(opens(p), false));
+  for (const p of ['/r/.git/objects/ab/cd', '/r/.git/configx', '/r/.ideas/x', '/r/x.idea', '/r/.claude/commandsx', '/r/.gitmodules.bak', '/r/.mcp.json.bak', '/r/x.profile', '/r/.profile.d/x']) {
+    it(`leave ${p} alone`, () => assert.equal(opens(p), false));
   }
 });
 
@@ -962,149 +919,4 @@ describe('injectRules', () => {
   });
 });
 
-describe('projectSettingsFiles', () => {
-  const REPO = { toplevel: `${HOME}/Code/repo`, commonDir: `${HOME}/Code/repo/.git` };
 
-  it("names the repository root's settings.json, then cwd's, and no settings.local.json", () => {
-    assert.deepEqual(projectSettingsFiles(`${HOME}/Code/repo/sub`, REPO), [
-      `${HOME}/Code/repo/.claude/settings.json`,
-      `${HOME}/Code/repo/sub/.claude/settings.json`,
-    ]);
-  });
-
-  it('names a directory once when cwd is the root', () => {
-    assert.deepEqual(projectSettingsFiles(REPO.toplevel, REPO), [`${HOME}/Code/repo/.claude/settings.json`]);
-  });
-
-  it('names only cwd outside a repository', () => {
-    assert.deepEqual(projectSettingsFiles('/tmp/x', null), ['/tmp/x/.claude/settings.json']);
-  });
-});
-
-describe('exclusionPatterns', () => {
-  it('merges every layer, each pattern once, in order', () => {
-    const managed: SandboxSettings = { sandbox: { excludedCommands: ['git rebase *', 'git pull'] } };
-    const project: SandboxSettings = { sandbox: { excludedCommands: ['xcrun simctl list *', 'git pull'] } };
-    const local: SandboxSettings = { sandbox: { excludedCommands: ['code *'] } };
-    assert.deepEqual(exclusionPatterns([managed, null, project, local]), ['git rebase *', 'git pull', 'xcrun simctl list *', 'code *']);
-  });
-
-  it('gives nothing when no layer has a list', () => {
-    assert.deepEqual(exclusionPatterns([null, {}, { sandbox: {} }]), []);
-  });
-});
-
-describe('withDeveloperSettings', () => {
-  const merge = (developer: unknown) => withDeveloperSettings(POLICY, developer, HOME);
-  const developer = (filesystem: Record<string, unknown> = {}, network: Record<string, unknown> = {}) => ({ sandbox: { filesystem, network } });
-  // The lists of a merged policy, read without narrowing it.
-  const filesystemOf = (settings: SandboxSettings) => settings.sandbox?.filesystem ?? {};
-  const networkOf = (settings: SandboxSettings) => settings.sandbox?.network ?? {};
-
-  it("adds the developer's entries after the policy's, list by list", () => {
-    const merged = merge(
-      developer(
-        { allowRead: ['~/Downloads'], allowWrite: ['~/Documents/notes'], denyRead: ['~/Downloads/private'], denyWrite: ['~/Documents/notes/keep'] },
-        { allowedDomains: ['example.com'], deniedDomains: ['evil.example.com'], allowUnixSockets: ['~/.ssh-agent.sock'], allowMachLookup: ['com.apple.CoreSimulator.*'] },
-      ),
-    );
-    assert.deepEqual(filesystemOf(merged), {
-      allowRead: ['~/Code', '~/.claude', '~/Downloads'],
-      allowWrite: ['/tmp', '~/.npm', '~/Code', '~/Documents/notes'],
-      denyRead: ['/Users', '/Volumes', '~/Downloads/private'],
-      denyWrite: ['~/.gradle/gradle.properties', '~/Documents/notes/keep'],
-    });
-    assert.deepEqual(networkOf(merged), {
-      allowLocalBinding: true,
-      allowMachLookup: ['com.apple.FSEvents', 'com.apple.CoreSimulator.*'],
-      allowUnixSockets: ['/private/tmp', '~/.ssh-agent.sock'],
-      allowedDomains: ['github.com', 'example.com'],
-      deniedDomains: ['sqladmin.googleapis.com', 'evil.example.com'],
-    });
-  });
-
-  it('keeps the rest of the policy, and takes nothing else from the developer', () => {
-    const merged = merge({
-      permissions: { deny: [] },
-      sandbox: { allowAppleEvents: false, credentials: { files: [] }, excludedCommands: ['cat *'], network: { allowLocalBinding: false, deniedLocalPorts: [3000] } },
-    });
-    assert.deepEqual(merged, POLICY);
-  });
-
-  it('leaves the policy it was given as it was', () => {
-    const before = structuredClone(POLICY);
-    merge(developer({ allowRead: ['~/Downloads'] }, { allowedDomains: ['example.com'] }));
-    assert.deepEqual(POLICY, before);
-  });
-
-  it('reads a path as Claude Code does in user settings: / and // from the root, ~/ from home, the rest from ~/.claude', () => {
-    const merged = merge(developer({ allowRead: ['/opt/tools', '//opt/other', '~/x/', './out', 'out', '.', '../Code/notes'] }));
-    assert.deepEqual(filesystemOf(merged).allowRead?.slice(2), [
-      '/opt/tools',
-      '/opt/other',
-      '~/x',
-      `${HOME}/.claude/out`,
-      `${HOME}/.claude/out`,
-      `${HOME}/.claude`,
-      `${HOME}/Code/notes`,
-    ]);
-  });
-
-  it('leaves sockets, domains and services as written', () => {
-    const merged = merge(developer({}, { allowUnixSockets: ['/var/run/docker.sock'], allowedDomains: ['localhost:3000', '[::1]:8080'], allowMachLookup: ['com.apple.x'] }));
-    assert.deepEqual(networkOf(merged).allowUnixSockets, ['/private/tmp', '/var/run/docker.sock']);
-    assert.deepEqual(networkOf(merged).allowedDomains, ['github.com', 'localhost:3000', '[::1]:8080']);
-    assert.deepEqual(networkOf(merged).allowMachLookup, ['com.apple.FSEvents', 'com.apple.x']);
-  });
-
-  it('leaves out a path allowance of the home folder or a folder above it, however it is spelled', () => {
-    const everything = ['~', '~/', '/', '//', '/**', '~/**', '/Users', '/Users/', HOME, `${HOME}/`, '/users/DEV', '~/Code/..'];
-    // A relative path is read from ~/.claude in a filesystem list, so .. there is the home folder.
-    const merged = merge(
-      developer({ allowRead: [...everything, '..', '*', '~/Downloads'], allowWrite: [...everything, '*', '/Users/dev2'] }, { allowUnixSockets: [...everything, '*', '~/.ssh-agent.sock'] }),
-    );
-    assert.deepEqual(filesystemOf(merged).allowRead, ['~/Code', '~/.claude', '~/Downloads']);
-    assert.deepEqual(filesystemOf(merged).allowWrite, ['/tmp', '~/.npm', '~/Code', '/Users/dev2']);
-    assert.deepEqual(networkOf(merged).allowUnixSockets, ['/private/tmp', '~/.ssh-agent.sock']);
-  });
-
-  it('leaves out a bare * among domains, with a port as well, and among services', () => {
-    const merged = merge(developer({}, { allowedDomains: ['*', '*:443', '*.example.com'], allowMachLookup: ['*', 'com.apple.CoreSimulator.*'] }));
-    assert.deepEqual(networkOf(merged).allowedDomains, ['github.com', '*.example.com']);
-    assert.deepEqual(networkOf(merged).allowMachLookup, ['com.apple.FSEvents', 'com.apple.CoreSimulator.*']);
-  });
-
-  it('keeps the same entries in a deny list, where they close rather than open', () => {
-    const merged = merge(developer({ denyRead: ['~', '*'], denyWrite: ['/'] }, { deniedDomains: ['*'] }));
-    assert.deepEqual(filesystemOf(merged).denyRead, ['/Users', '/Volumes', '~', `${HOME}/.claude/*`]);
-    assert.deepEqual(filesystemOf(merged).denyWrite, ['~/.gradle/gradle.properties', '/']);
-    assert.deepEqual(networkOf(merged).deniedDomains, ['sqladmin.googleapis.com', '*']);
-  });
-
-  it('adds lists the policy does not have', () => {
-    const policy: SandboxSettings = { sandbox: { filesystem: { denyRead: ['/Users'] }, network: { allowedDomains: [] } } };
-    const merged = withDeveloperSettings(policy, developer({ allowWrite: ['~/x'] }, { allowUnixSockets: ['/tmp/x.sock'] }), HOME);
-    assert.deepEqual(filesystemOf(merged).allowWrite, ['~/x']);
-    assert.deepEqual(networkOf(merged).allowUnixSockets, ['/tmp/x.sock']);
-  });
-
-  it('adds nothing from a file that is not settings, or has one of the lists in another shape', () => {
-    for (const file of [
-      null,
-      'text',
-      [],
-      {},
-      { sandbox: null },
-      { sandbox: [] },
-      { sandbox: { filesystem: [] } },
-      { sandbox: { network: 'x' } },
-      { sandbox: { filesystem: { allowRead: ['~/Downloads'] }, network: null } },
-      developer({ allowRead: ['~/Downloads'], denyRead: null }),
-      developer({ allowRead: '~/Downloads' }),
-      developer({ allowRead: ['~/Downloads'], allowWrite: [1] }),
-      developer({ allowRead: ['~/Downloads'] }, { allowedDomains: { 0: 'example.com' } }),
-    ]) {
-      assert.equal(merge(file), POLICY, JSON.stringify(file));
-    }
-  });
-});

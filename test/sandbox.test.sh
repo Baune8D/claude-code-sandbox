@@ -7,15 +7,15 @@
 #
 # Each case hands the prefix a string shaped like the ones Claude Code builds: a Bash-tool
 # call ends in `&& pwd -P >| <file>` or carries its text in __CLAUDE_CC_COMMAND_TEXT, and a
-# hook carries CLAUDE_PROJECT_DIR. The policy is the shipped one with excludedCommands replaced and
-# fixtures added, so the excluded cases do not depend on the live list. The developer's
+# hook carries CLAUDE_PROJECT_DIR. The managed settings are the example configuration with
+# excludedCommands replaced and fixtures added, so the excluded cases do not depend on the live list. The developer's
 # own settings are a file of the suite's own, which nothing writes until the cases for it, so the
 # developer's real ~/.claude/settings.json adds nothing. The helper listens on a socket of the
 # suite's own and is stopped when the suite ends.
 
 set -u
 # A session of another account sets CLAUDE_CONFIG_DIR for everything it starts; the cases name their own.
-unset CLAUDE_CONFIG_DIR
+unset CLAUDE_CONFIG_DIR CC_SANDBOX_PROJECT CC_SANDBOX_CLAUDE_JSON
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PREFIX="$ROOT/bin/claude-sandbox-prefix"
@@ -37,11 +37,12 @@ cleanup() {
     for pid in "$WORK"/*/daemon.sock.pid "$CLAUDE_TMP/${PROBE:?}"/h/daemon.sock.pid; do [[ -f $pid ]] && kill "$(cat "$pid")" 2>/dev/null; done
     rm -rf "$WORK" "$JOB_DIR" "$CLAUDE_TMP/${PROBE:?}" "$HOME/.claude/ide/$PROBE" "$HOME/.cache/claude-sandbox/zz-probe-$$" "$READONLY_PROBE" \
         "$CLOSED_SOCKETS" "$OPEN_SOCKET" "$JETBRAINS_PROBE" "$APP_SUPPORT_PROBE" "$HOME_PROBE" "$HOME_PROBE.txt" "$HOME/.claude/backups/$PROBE" "$HOME/$PROBE-equal" "$HOME/$PROBE-linked" "$HOME/$PROBE-glob" \
-        "$HOME/$PROBE-credequal" "$HOME/$PROBE-creddir" "$HOME/.config/claude-code-sandbox/$PROBE" "$HOME/$PROBE-config" "$HOME/$PROBE-cfgopened" "$HOME/.claude/$PROBE-shared" "$HOME/.claude/$PROBE-private"
+        "$HOME/$PROBE-credequal" "$HOME/$PROBE-creddir" "$HOME/$PROBE-config" "$HOME/$PROBE-cfgopened" "$HOME/.claude/$PROBE-shared" "$HOME/.claude/$PROBE-private"
 }
 trap cleanup EXIT
 
-POLICY="$WORK/policy.json"
+mkdir -p "$WORK/managed"
+POLICY="$WORK/managed/managed-settings.json"
 jq '.sandbox.excludedCommands = ["ls *"]
     | .sandbox.network.deniedLocalPorts = [15001, 15002, 15003]
     | .sandbox.allowAppleEvents = true
@@ -59,8 +60,8 @@ jq '.sandbox.excludedCommands = ["ls *"]
     --arg private "$READONLY_PROBE/private" --arg public "$READONLY_PROBE/private/public" --arg credential "$READONLY_PROBE/credential" \
     --arg equal "$HOME/$PROBE-equal" --arg linked "$HOME/$PROBE-linked" --arg globbed "$HOME/$PROBE-glob" \
     --arg credequal "$HOME/$PROBE-credequal" --arg creddir "$HOME/$PROBE-creddir" \
-    "$ROOT/policy/settings.json" > "$POLICY"
-export CC_SANDBOX_POLICY="$POLICY"
+    "$ROOT/examples/macos-developer.json" > "$POLICY"
+export CC_SANDBOX_MANAGED_DIR="$WORK/managed"
 export CC_SANDBOX_USER_SETTINGS="$WORK/user-settings.json"
 export CC_SANDBOX_SOCKET="$WORK/helper/daemon.sock"
 export CC_SANDBOX_LOG="$WORK/helper.log"
@@ -80,8 +81,14 @@ HOME_SENTINEL="ls '$HOME_PROBE' >/dev/null 2>&1 && echo home readable || echo ho
 REPO="$WORK/repo"
 git init -q "$REPO"
 mkdir -p "$REPO/.claude" "$REPO/node_modules/pkg"
-# The repository's own exclusions, one in each project settings file Claude Code reads. The helper
-# reads settings.json's and none of settings.local.json, which is gitignored and commands can write.
+# The suite's project, as an activation in the repository's own settings names it, so that every
+# call is the repository's wherever it runs, and Claude Code's record trusts it, so that its settings
+# count.
+export CC_SANDBOX_PROJECT="$REPO"
+jq -n --arg repo "$(cd "$REPO" && pwd -P)" '{projects: {($repo): {hasTrustDialogAccepted: true}}}' > "$WORK/claude.json"
+export CC_SANDBOX_CLAUDE_JSON="$WORK/claude.json"
+# The repository's own exclusions, one in each project settings file Claude Code reads. Neither file
+# can be written by a sandboxed command, so the helper reads both.
 printf '{"sandbox":{"excludedCommands":["wc *"]}}\n' > "$REPO/.claude/settings.json"
 printf '{"sandbox":{"excludedCommands":["head *"]}}\n' > "$REPO/.claude/settings.local.json"
 
@@ -155,7 +162,7 @@ check "a string of unknown shape without CLAUDE_PROJECT_DIR runs in the sandbox"
 check "a simple excluded command runs outside the sandbox" "marker" "$(bash_call "ls $HOME_PROBE")"
 check "an excluded command in a chain stays in the sandbox" "Operation not permitted" "$(bash_call "ls $HOME_PROBE && true")"
 check "a command the repository's settings.json excludes runs outside the sandbox" "GlobalPreferences" "$(bash_call "wc -c $HOME/Library/Preferences/.GlobalPreferences.plist")"
-check "but one its settings.local.json excludes stays in the sandbox, since the helper reads nothing from that file" "Operation not permitted" \
+check "and so does one its settings.local.json excludes, which commands cannot write either" "bplist" \
     "$(bash_call "head -c 6 $HOME/Library/Preferences/.GlobalPreferences.plist")"
 check "the repository's exclusion in a chain stays in the sandbox" "Operation not permitted" "$(bash_call "wc -c $HOME/Library/Preferences/.GlobalPreferences.plist && true")"
 check "nosandbox runs outside the sandbox" "marker" "$(bash_call "nosandbox ls $HOME_PROBE")"
@@ -278,8 +285,8 @@ check "while other ports are not" "open open " "$(probe_ports '1433 5432')"
 check "nor another port on localhost" "Connection refused" "$(bash_call ': </dev/tcp/127.0.0.1/1')"
 
 check "a file in the checkout can be written" "wrote" "$(bash_call 'echo x > notes.txt && echo wrote')"
-check "and all of its .claude, the folders sandbox-runtime closes included" "wrote" \
-    "$(bash_call 'touch .claude/settings.json && mkdir -p .claude/skills/x .claude/hooks .claude/commands .claude/agents && echo x > .claude/skills/x/SKILL.md && echo x > .claude/hooks/h.sh && echo x > .claude/commands/c.md && echo x > .claude/agents/a.md && echo wrote')"
+check "and all of its .claude but the settings files, the folders sandbox-runtime closes included" "wrote" \
+    "$(bash_call 'mkdir -p .claude/skills/x .claude/hooks .claude/commands .claude/agents && echo x > .claude/skills/x/SKILL.md && echo x > .claude/hooks/h.sh && echo x > .claude/commands/c.md && echo x > .claude/agents/a.md && echo wrote')"
 BARE="$WORK/bare"
 git init -q "$BARE"
 check "a checkout without .claude can create it, with its commands" "wrote" \
@@ -299,7 +306,11 @@ WORKTREE_HOST="$WORK/worktree-host"
 git init -q "$WORKTREE_HOST" && git -C "$WORKTREE_HOST" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m x
 check "and so can a worktree under .claude/worktrees, by a call started in the checkout" "removed" \
     "$(bash_call_in "$WORKTREE_HOST" 'git worktree add -q --detach .claude/worktrees/wt HEAD && mkdir .claude/worktrees/wt/.claude && git worktree remove --force .claude/worktrees/wt && test ! -e .claude/worktrees/wt && echo removed')"
-check ".claude/settings.local.json can be written, since npm packages ship one" "wrote" "$(bash_call ': >> .claude/settings.local.json && echo wrote')"
+check "the project's .claude/settings.local.json cannot be written" "Operation not permitted" "$(bash_call ': >> .claude/settings.local.json')"
+check "nor its settings.json" "Operation not permitted" "$(bash_call ': >> .claude/settings.json')"
+check "nor can they be moved aside from a folder below" "Operation not permitted" "$(bash_call_in "$REPO/node_modules" 'mv ../.claude ../.claude-moved')"
+check "while a package's .claude/settings.local.json can be, since npm packages ship one" "wrote" \
+    "$(bash_call 'mkdir -p node_modules/pkg/.claude && : >> node_modules/pkg/.claude/settings.local.json && echo wrote')"
 check "an .idea folder in node_modules can be written and removed" "removed" \
     "$(bash_call 'mkdir -p node_modules/pkg/.idea && echo x > node_modules/pkg/.idea/a.iml && rm -r node_modules/pkg/.idea && echo removed')"
 check "the checkout's own .idea folder can be written" "wrote" "$(bash_call 'mkdir -p .idea && echo x > .idea/workspace.xml && echo wrote')"
@@ -378,17 +389,6 @@ check "while the rest of that allowRead's folder reads" "read" "$(bash_call "cat
 mkdir -p "$HOME/.claude/backups"
 # shellcheck disable=SC2088  # a case name, not a path
 check "~/.claude/backups cannot be read" "blocked" "$(bash_call 'ls ~/.claude/backups >/dev/null 2>&1 && echo readable || echo blocked')"
-# The user's policy folder lies under /Users, which denyRead closes, and the helper opens it for
-# reading and closes it for writing whatever the policy says. A probe file stands in for a policy,
-# which the helper would read instead of the suite's.
-POLICY_FOLDER="$HOME/.config/claude-code-sandbox"
-[[ -d $POLICY_FOLDER ]] && POLICY_FOLDER_EXISTED=true || POLICY_FOLDER_EXISTED=false
-mkdir -p "$POLICY_FOLDER" && echo x > "$POLICY_FOLDER/$PROBE" || exit 1
-check "the user's policy folder can be read, though /Users is closed" "readable" \
-    "$(bash_call "cat $(printf %q "$POLICY_FOLDER/$PROBE") >/dev/null 2>&1 && echo readable || echo blocked")"
-check "but not written" "Operation not permitted" "$(bash_call "echo y > $(printf %q "$POLICY_FOLDER/$PROBE")")"
-rm -f "$POLICY_FOLDER/$PROBE"
-$POLICY_FOLDER_EXISTED || rmdir "$POLICY_FOLDER"
 
 # lib/policy.ts's readRefusal repeats sandbox-runtime's read order for Claude's file tools, and the
 # order is the package's own, not something it exports. So for each file below, a sandboxed read and
@@ -440,31 +440,33 @@ write_by_check() {
         "$ROOT/bin/claude-sandbox-file-check" >/dev/null 2>&1 && echo writable || echo closed
 }
 jq -n --arg probe "$HOME_PROBE" --arg credequal "$HOME/$PROBE-credequal" --arg closed "$WORK/repo/.vscode/closed.json" \
-    '{sandbox: {filesystem: {allowRead: [$probe, "~", "/Users", $credequal], allowWrite: [$probe, "~/", $closed]}}}' >"$CC_SANDBOX_USER_SETTINGS"
+    '{sandbox: {filesystem: {allowRead: [$probe, $credequal], allowWrite: [$probe, $closed]}}}' >"$CC_SANDBOX_USER_SETTINGS"
 check "an allowRead in the developer's settings opens what the policy keeps closed, to both" "sandbox readable, check readable" \
     "sandbox $(read_by_sandbox "$HOME_PROBE/marker"), check $(read_by_check "$HOME_PROBE/marker")"
-check "while ~ and /Users there open nothing else of the home folder" "sandbox closed, check closed" \
+check "and nothing else of the home folder" "sandbox closed, check closed" \
     "sandbox $(read_by_sandbox "$HOME_PROBE.txt"), check $(read_by_check "$HOME_PROBE.txt")"
 check "and an allowRead of a credential file leaves it closed" "sandbox closed, check closed" \
     "sandbox $(read_by_sandbox "$HOME/$PROBE-credequal"), check $(read_by_check "$HOME/$PROBE-credequal")"
 check "an allowWrite there opens the folder for writing, to both" "wrote writable" \
     "$(bash_call "echo x > $(printf %q "$HOME_PROBE/written") && echo wrote") $(write_by_check "$HOME_PROBE/written")"
-check "while ~/ there opens nothing else of it" "Operation not permitted" "$(bash_call "echo x > $(printf %q "$HOME_PROBE.txt")")"
+check "and nothing else of it" "Operation not permitted" "$(bash_call "echo x > $(printf %q "$HOME_PROBE.txt")")"
 check "and an allowWrite of what the policy's denyWrite closes leaves it closed" "Operation not permitted" \
     "$(bash_call "mkdir -p .vscode && echo y > .vscode/closed.json")"
 echo '{"sandbox": {"filesystem": {"allowRead": [' >"$CC_SANDBOX_USER_SETTINGS"
-check "a developer file that cannot be parsed adds nothing, and the call still runs" "sandbox closed, check closed" \
-    "sandbox $(read_by_sandbox "$HOME_PROBE/marker"), check $(read_by_check "$HOME_PROBE/marker")"
+check "a developer file that cannot be parsed refuses the call, rather than open what its denies close" "is not valid JSON" \
+    "$(bash_call 'echo ran')"
+check "and the file check refuses as well" "closed" "$(read_by_check "$ROOT/README.md")"
 rm "$CC_SANDBOX_USER_SETTINGS"
-# A repository's own settings open nothing: commands can write every checkout's .claude.
+# A repository's own settings open what they say, once Claude Code trusts it: commands cannot write
+# them.
 jq -n --arg probe "$HOME_PROBE" '{sandbox: {excludedCommands: ["wc *"], filesystem: {allowRead: [$probe]}, network: {allowedDomains: ["localhost"]}}}' \
     >"$REPO/.claude/settings.json"
-check "an allowRead in the repository's settings opens nothing" "sandbox closed, check closed" \
+check "an allowRead in the repository's settings opens it, to both" "sandbox readable, check readable" \
     "sandbox $(read_by_sandbox "$HOME_PROBE/marker"), check $(read_by_check "$HOME_PROBE/marker")"
 printf '{"sandbox":{"excludedCommands":["wc *"]}}\n' >"$REPO/.claude/settings.json"
 
-# Network lists change the helper's proxy, so the next call starts a new helper: a helper of its
-# own here, with a developer file of its own, so that the suite's helper stays the one it is. The
+# Network lists are swapped into the helper's proxy live: a helper of its own here, with a developer
+# file of its own, so that the suite's helper stays as it is. The
 # proxy runs outside Seatbelt, so the deniedDomains entries the helper writes from the policy's
 # deniedLocalPorts, which it checks first, keep those ports shut to it whatever the developer
 # allows: 403, for two of the suite's closed ports in each spelling of loopback, 0.0.0.0 and [::]
@@ -485,10 +487,10 @@ for address in localhost:15002 127.0.0.1:15002 '[::1]:15002' 0.0.0.0:15002 '[::]
     check "a developer's allowedDomains entry leaves the proxy refusing $address" "response 403" "$(through_proxy "$address")"
 done
 check "while it lets the proxy reach another port on localhost, from the next call" "response 502" "$(through_proxy localhost:1)"
-check "and a * there opens no other domain" "X-Proxy-Error: blocked-by-allowlist" \
+check "and a * there opens every domain, as written" "HTTP/1.1 200" \
     "$(network_call "curl -s --max-time 10 -D - -o /dev/null http://example.com/")"
 rm "$NETWORK_SETTINGS"
-check "without the entry the proxy refuses that port again, on a new helper" "response 403" "$(through_proxy localhost:1)"
+check "without the entry the proxy refuses that port again" "response 403" "$(through_proxy localhost:1)"
 
 # Claude Code's own internals, which its sandbox closes. The helper does not; a policy
 # can, as this suite's policy does, with wildcards for the user's id.
@@ -519,17 +521,20 @@ check "nor the suite's helper folder, though the policy opens the folder it is i
 check "nor reach the helper's socket" "exit 7" \
     "$(bash_call "curl -s --max-time 5 --unix-socket $CC_SANDBOX_SOCKET -o /dev/null http://sandbox-helper/wrap; echo exit \$?")"
 
-jq '{settings: .}' "$POLICY" > "$WORK/nested.json"
-out=$(CC_SANDBOX_LOG="$WORK/other.log" CC_SANDBOX_POLICY="$WORK/nested.json" CC_SANDBOX_SOCKET="$WORK/nested/daemon.sock" bash_call "touch $WORK/ran-nested"; echo "exit $?")
-check "a policy the helper does not recognise refuses the call" "cannot be used: it has no sandbox settings" "$out"
+# Managed settings one level too deep close no reads, and with the repository's settings closing
+# none either, the sandbox refuses until it is configured.
+mkdir -p "$WORK/nested-managed"
+jq '{settings: .}' "$POLICY" > "$WORK/nested-managed/managed-settings.json"
+out=$(CC_SANDBOX_LOG="$WORK/other.log" CC_SANDBOX_MANAGED_DIR="$WORK/nested-managed" CC_SANDBOX_SOCKET="$WORK/nested/daemon.sock" bash_call "touch $WORK/ran-nested"; echo "exit $?")
+check "a configuration that closes no reads refuses the call" "no settings layer closes any reads" "$out"
 check "with exit 126" "exit 126" "$out"
 check "and runs nothing" "absent" "$([[ -e $WORK/ran-nested ]] && echo present || echo absent)"
-out=$(CC_SANDBOX_SOCKET="$WORK/nested/daemon.sock" guard pre-tool)
-check "the guard refuses as well, with the helper's reason" "cannot be used: it has no sandbox settings" "$out"
+out=$(CC_SANDBOX_MANAGED_DIR="$WORK/nested-managed" CC_SANDBOX_SOCKET="$WORK/nested/daemon.sock" guard pre-tool)
+check "the guard refuses as well, with the helper's reason" "no settings layer closes any reads" "$out"
 check "with exit 2, which blocks the call" "exit 2" "$out"
-cp "$POLICY" "$WORK/nested.json"
-check "and the call after the policy is fixed runs, on a new helper" "home blocked" \
-    "$(CC_SANDBOX_LOG="$WORK/other.log" CC_SANDBOX_POLICY="$WORK/nested.json" CC_SANDBOX_SOCKET="$WORK/nested/daemon.sock" bash_call "$HOME_SENTINEL")"
+cp "$POLICY" "$WORK/nested-managed/managed-settings.json"
+check "and the call after it is configured runs, on a new helper" "home blocked" \
+    "$(CC_SANDBOX_LOG="$WORK/other.log" CC_SANDBOX_MANAGED_DIR="$WORK/nested-managed" CC_SANDBOX_SOCKET="$WORK/nested/daemon.sock" bash_call "$HOME_SENTINEL")"
 
 mkdir -p "$CLAUDE_TMP/$PROBE/h"
 out=$(CC_SANDBOX_LOG="$WORK/other.log" CC_SANDBOX_SOCKET="$CLAUDE_TMP/$PROBE/h/daemon.sock" bash_call "touch $WORK/ran-public"; echo "exit $?")
@@ -637,9 +642,9 @@ check "with a new helper" "new" "$([[ $(helper_pid) != "$dead" ]] && echo new ||
 
 before=$(helper_pid)
 jq '.sandbox.network.allowedDomains += ["example.com"]' "$POLICY" > "$POLICY.new" && mv "$POLICY.new" "$POLICY"
-check "a domain the policy adds is reachable at once" "200" \
+check "a domain the configuration adds is reachable at once" "200" \
     "$(bash_call "curl -s --max-time 10 -o /dev/null -w '%{http_code}' http://example.com/")"
-check "through a new helper" "new" "$([[ $(helper_pid) != "$before" ]] && echo new || echo same)"
+check "through the same helper, its proxy's domains swapped live" "same" "$([[ $(helper_pid) == "$before" ]] && echo same || echo new)"
 
 before=$(helper_pid)
 jq '.permissions.deny += ["Read(~/.claude/zz-not-there/**)"]' "$POLICY" > "$POLICY.new" && mv "$POLICY.new" "$POLICY"
@@ -657,9 +662,10 @@ check "a helper with an idle timeout stops when no call comes" "gone" \
 # domain: 24 that do not exist, which macOS takes 5 seconds each to give up on, queue two minutes
 # of lookups. The curls give up after 2 seconds, and their lookups stay queued.
 stall_socket="$WORK/stall/daemon.sock"
-jq --arg d "*.$PROBE.local" '.sandbox.network.allowedDomains += [$d]' "$POLICY" > "$WORK/stall-policy.json"
+mkdir -p "$WORK/stall-managed"
+jq --arg d "*.$PROBE.local" '.sandbox.network.allowedDomains += [$d]' "$POLICY" > "$WORK/stall-managed/managed-settings.json"
 stall_call() {
-    CC_SANDBOX_SOCKET="$stall_socket" CC_SANDBOX_POLICY="$WORK/stall-policy.json" CC_SANDBOX_LOG="$WORK/stall.log" \
+    CC_SANDBOX_SOCKET="$stall_socket" CC_SANDBOX_MANAGED_DIR="$WORK/stall-managed" CC_SANDBOX_LOG="$WORK/stall.log" \
         UV_THREADPOOL_SIZE=1 bash_call "$1"
 }
 stall_call 'true' > /dev/null

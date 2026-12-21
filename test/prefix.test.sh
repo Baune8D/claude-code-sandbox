@@ -92,17 +92,25 @@ check "a call names ~/.claude as its configuration folder when CLAUDE_CONFIG_DIR
 CLAUDE_CONFIG_DIR="$HOME/.claude-other/" bash_call "eval 'true' < /dev/null $TAIL" > /dev/null
 check "and the folder CLAUDE_CONFIG_DIR names, without its trailing slash" "\"configDir\":\"$HOME/.claude-other\"" "$(last_request)"
 
-# Each configuration folder has a socket of its own, so a session of another account reaches a helper
-# with that account's settings and proxy.
+# Each project of each configuration folder has a socket of its own, so a session of another project
+# or account reaches a helper with that one's configuration and proxy.
 # shellcheck source=SCRIPTDIR/../lib/helper-client.sh
 . "$ROOT/lib/helper-client.sh"
-socket_a=$(helper_socket "$HOME/.claude-a")
-check "a configuration folder's socket is in the helper folder" "$HOME/.cache/claude-sandbox/" "$socket_a"
+socket_a=$(helper_socket "$HOME/.claude-a" /work/app)
+check "a project's socket is in the helper folder" "$HOME/.cache/claude-sandbox/" "$socket_a"
 name_a=$(basename "$socket_a")
 exactly "and named by a short checksum, since a socket path holds at most 104 bytes" "11" "${#name_a}"
-check "another folder has another socket" "different" "$([[ $(helper_socket "$HOME/.claude-b") != "$socket_a" ]] && echo different || echo same)"
-exactly "the same folder always the same one" "$socket_a" "$(helper_socket "$HOME/.claude-a")"
+check "another configuration folder has another socket" "different" "$([[ $(helper_socket "$HOME/.claude-b" /work/app) != "$socket_a" ]] && echo different || echo same)"
+check "and so does another project" "different" "$([[ $(helper_socket "$HOME/.claude-a" /work/other) != "$socket_a" ]] && echo different || echo same)"
+exactly "the same pair always the same one" "$socket_a" "$(helper_socket "$HOME/.claude-a" /work/app)"
 exactly "a trailing slash names the same folder" "$HOME/.claude-a" "$(CLAUDE_CONFIG_DIR="$HOME/.claude-a//" helper_config_dir)"
+mkdir -p "$WORK/proj/sub" "$WORK/plain/sub" && git init -q "$WORK/proj"
+PROJ=$(cd "$WORK/proj" && pwd -P)
+exactly "the project of a folder in a repository is the repository's root" "$PROJ" "$(env -u CC_SANDBOX_PROJECT bash -c '. "$1"; helper_project "$2"' _ "$ROOT/lib/helper-client.sh" "$WORK/proj/sub")"
+exactly "outside one, the folder itself, its links resolved" "$(cd "$WORK/plain/sub" && pwd -P)" "$(env -u CC_SANDBOX_PROJECT bash -c '. "$1"; helper_project "$2"' _ "$ROOT/lib/helper-client.sh" "$WORK/plain/sub")"
+exactly "and what the activation's CC_SANDBOX_PROJECT names, wherever the call runs" "$PROJ" "$(CC_SANDBOX_PROJECT="$WORK/proj" bash -c '. "$1"; helper_project "$2"' _ "$ROOT/lib/helper-client.sh" "$WORK/plain/sub")"
+(cd "$WORK/proj/sub" && env -u CC_SANDBOX_PROJECT CC_SANDBOX_SOCKET="$WORK/$GROUP/daemon.sock" env -u CLAUDE_PROJECT_DIR -u __CLAUDE_CC_COMMAND_TEXT "$PREFIX" "eval 'true' < /dev/null $TAIL" > /dev/null 2>&1)
+check "a call names its project to the helper" "\"project\":\"$PROJ\"" "$(last_request)"
 exactly "an unset CLAUDE_CONFIG_DIR is ~/.claude" "$HOME/.claude" "$(env -u CLAUDE_CONFIG_DIR bash -c '. "$1"; helper_config_dir' _ "$ROOT/lib/helper-client.sh")"
 
 # shellcheck disable=SC2016  # the shell the helper's reply starts expands it, as in Claude Code's own call

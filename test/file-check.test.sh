@@ -37,20 +37,23 @@ mkdir -p "$FAKE_HOME/Documents/child" && ln -s "$FAKE_HOME/Documents/child" "$AP
 # A repository whose denied folder is a link back to the repository itself.
 mkdir -p "$FAKE_HOME/Code/third" && ln -s "$FAKE_HOME/Code/third" "$FAKE_HOME/Code/third/up"
 # The policy opens no temporary folder, so that the suite's own, wherever mktemp puts it, is outside.
-# It closes the stand-in home folder for reading, as the real one closes /Users, and opens ~/Code and
-# ~/.claude again, but for ~/.claude/backups. HOME_POLICY opens the whole home folder for writing,
+# It closes the stand-in home folder for reading, as the real one closes /Users, and opens ~/Code
+# again; the sandbox opens the configuration folder itself, but for its backups. HOME_POLICY opens the whole home folder for writing,
 # for the helper's folder.
-POLICY="$WORK/policy.json"
-HOME_POLICY="$WORK/home-policy.json"
+# Each policy is the managed settings of a folder of its own, which counts however the project is
+# trusted.
+POLICY="$WORK/managed/managed-settings.json"
+HOME_POLICY="$WORK/home-managed/managed-settings.json"
+mkdir -p "$WORK/managed" "$WORK/home-managed"
 policy() {
-    jq -n --argjson write "$1" '{sandbox: {filesystem: {denyRead: ["~", "~/.claude/backups", "~/Code/third/up"], allowRead: ["~/Code", "~/.claude", "~/.npm"],
+    jq -n --argjson write "$1" '{sandbox: {filesystem: {denyRead: ["~", "~/.claude/backups", "~/Code/third/up"], allowRead: ["~/Code", "~/.npm"],
                                                         allowWrite: $write, denyWrite: ["~/.npm/secret", "~/.npm/never", "~/Code/third/up", "~/.npm/locked/**"]},
                                            network: {allowedDomains: []}}}'
 }
 policy '["~/Code", "~/.npm"]' > "$POLICY"
 policy '["~"]' > "$HOME_POLICY"
 # A session of another account sets CLAUDE_CONFIG_DIR for everything it starts; the cases name their own.
-unset CC_SANDBOX_DAEMON CLAUDE_CONFIG_DIR
+unset CC_SANDBOX_DAEMON CLAUDE_CONFIG_DIR CC_SANDBOX_PROJECT CC_SANDBOX_USER_SETTINGS CC_SANDBOX_CLAUDE_JSON
 
 # exactly <name> <expected> <actual>
 exactly() {
@@ -98,7 +101,7 @@ input() {
 # file_check [input] — runs the check as Claude Code runs the hook, and prints its stderr and exit code.
 CHECK="$ROOT/bin/claude-sandbox-file-check"
 file_check() {
-    HOME="$FAKE_HOME" CC_SANDBOX_POLICY="${POLICY_SETTING-$POLICY}" CC_SANDBOX_SOCKET="$FAKE_HOME/.cache/claude-sandbox/daemon.sock" \
+    HOME="$FAKE_HOME" CC_SANDBOX_MANAGED_DIR="$(dirname "${POLICY_SETTING-$POLICY}")" CC_SANDBOX_SOCKET="$FAKE_HOME/.cache/claude-sandbox/daemon.sock" \
         "${CHECK_SETTING-$CHECK}" <<<"$1" 2>&1
     echo "exit $?"
 }
@@ -261,9 +264,28 @@ check "a call that names no file is refused" "names no file" "$out"
 exits "with exit 2" 2 "$out"
 exits "input that is not JSON is refused" 2 "$(file_check 'not json')"
 
-out=$(POLICY_SETTING="$WORK/missing.json" file_check "$(input Write "$APP/a")")
-check "a policy that cannot be read refuses every write" "could not read the sandbox policy" "$out"
-check "and every read" "could not read the sandbox policy" "$(POLICY_SETTING="$WORK/missing.json" file_check "$(input Read "$APP/a")")"
+mkdir -p "$WORK/broken-managed" && printf 'not json\n' > "$WORK/broken-managed/managed-settings.json"
+out=$(POLICY_SETTING="$WORK/broken-managed/managed-settings.json" file_check "$(input Write "$APP/a")")
+check "a settings file that cannot be read refuses every write" "is not valid JSON" "$out"
+check "and every read" "is not valid JSON" "$(POLICY_SETTING="$WORK/broken-managed/managed-settings.json" file_check "$(input Read "$APP/a")")"
+mkdir -p "$WORK/empty-managed"
+out=$(POLICY_SETTING="$WORK/empty-managed/managed-settings.json" file_check "$(input Read "$APP/a")")
+check "a configuration that closes no reads refuses, since every file would be readable" "no settings layer closes any reads" "$out"
+exits "with exit 2" 2 "$out"
+
+# The project's own settings count once Claude Code's record trusts the project, and neither they
+# nor the settings of the repository the hook runs in can be written by Claude's tools.
+mkdir -p "$APP/.claude"
+printf '{"sandbox": {"filesystem": {"allowWrite": ["../../Documents/by-project"]}}}\n' > "$APP/.claude/settings.json"
+exits "the project's settings.json cannot be written" 2 "$(file_check "$(input Write "$APP/.claude/settings.json")")"
+exits "nor its settings.local.json" 2 "$(file_check "$(input Edit "$APP/.claude/settings.local.json")")"
+exactly "while the rest of its .claude can" "exit 0" "$(file_check "$(input Write "$APP/.claude/skills/x/SKILL.md")")"
+exits "a project Claude Code does not trust adds nothing" 2 "$(file_check "$(input Write "$FAKE_HOME/Documents/by-project/a")")"
+jq -n --arg app "$APP" '{projects: {($app): {hasTrustDialogAccepted: true}}}' > "$FAKE_HOME/.claude.json"
+exactly "a trusted one's settings count, its relative paths from its root" "exit 0" "$(file_check "$(input Write "$FAKE_HOME/Documents/by-project/a")")"
+printf '{"sandbox": {"filesystem": {"denyWrite": ["./locked"]}}}\n' > "$APP/.claude/settings.local.json"
+exits "and so do its settings.local.json's" 2 "$(file_check "$(input Write "$APP/locked/a")")"
+rm -f "$FAKE_HOME/.claude.json" "$APP/.claude/settings.json" "$APP/.claude/settings.local.json"
 exits "with exit 2" 2 "$out"
 
 mkdir -p "$WORK/copy/bin" "$WORK/copy/lib"

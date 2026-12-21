@@ -1,11 +1,13 @@
-// Turning the sandbox's policy into a sandbox-runtime configuration, and the sandbox's own rules
-// into Seatbelt text appended to the generated profile.
+// Turning the sandbox's configuration, merged from Claude Code's settings layers (lib/settings.ts),
+// into a sandbox-runtime configuration and Seatbelt text appended to the generated profile, and
+// deciding what Claude's file tools may reach from it.
 
 import type { SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime';
-import { basename, dirname, join, normalize, resolve } from 'node:path';
+import { basename, dirname, join, normalize } from 'node:path';
+import { PRESETS } from './presets.ts';
 
-// The parts of a Claude Code settings file the sandbox reads: the policy has the same shape, so its
-// sandbox block could move into Claude Code's own settings.
+// The parts of a Claude Code settings file the sandbox reads: Claude Code's own sandbox keys, and
+// a few of this sandbox's own, which Claude Code does not know: network.deniedLocalPorts and seatbelt.
 export interface SandboxSettings {
   permissions?: {
     deny?: string[];
@@ -13,6 +15,8 @@ export interface SandboxSettings {
   sandbox?: {
     allowAppleEvents?: boolean;
     enableWeakerNetworkIsolation?: boolean;
+    // Claude Code's managed-only switch; false limits what a project's settings may open.
+    allowUnsandboxedCommands?: boolean;
     excludedCommands?: string[];
     credentials?: SandboxRuntimeConfig['credentials'];
     filesystem?: {
@@ -20,6 +24,7 @@ export interface SandboxSettings {
       allowWrite?: string[];
       denyRead?: string[];
       denyWrite?: string[];
+      allowManagedReadPathsOnly?: boolean;
     };
     network?: {
       allowedDomains?: string[];
@@ -27,9 +32,16 @@ export interface SandboxSettings {
       allowUnixSockets?: string[];
       allowLocalBinding?: boolean;
       allowMachLookup?: string[];
-      // This sandbox's own key, which Claude Code does not know: the ports on localhost closed to commands
-      // and to sandbox-runtime's proxy alike. buildConfig and extraRules write it out.
+      allowManagedDomainsOnly?: boolean;
+      // This sandbox's own key: the ports on localhost closed to commands and to sandbox-runtime's
+      // proxy alike. buildConfig and extraRules write it out.
       deniedLocalPorts?: number[];
+    };
+    // This sandbox's own key: presets, named in lib/presets.ts, and raw Seatbelt rules, appended to
+    // the profile after sandbox-runtime's.
+    seatbelt?: {
+      presets?: string[];
+      rules?: string[];
     };
   };
 }
@@ -40,40 +52,35 @@ export interface GitRepository {
   commonDir: string;
 }
 
+interface Literal {
+  path: string;
+  literal: true;
+}
+
 export interface BuiltConfig {
   config: SandboxRuntimeConfig;
-  // The policy's write denies, home expanded, which extraRules states again after it opens paths,
-  // so that what the policy closes stays closed.
-  policyWriteDenies: string[];
+  // Every write deny, the configuration's home expanded and the sandbox's own literal, which
+  // extraRules states again after every rule it adds, so that no rule opens what they close.
+  writeDenies: (string | Literal)[];
+  // The credential files, closed to reads, which extraRules states again after every rule it adds.
+  readDenies: string[];
   // Where extraRules opens again what sandbox-runtime closes of its own: the folder a call starts
   // in, when allowWrite opens it, and nothing otherwise.
   openRoots: string[];
-  // The policy's deniedLocalPorts, which extraRules closes to the command's own connections.
+  // The configuration's deniedLocalPorts, which extraRules closes to the command's own connections.
   closedPorts: number[];
+  // The presets' rules, what they open below the folder a call starts in and what they let it
+  // create there, and the configuration's own rules.
+  presetRules: string[];
+  checkout: string[];
+  create: string[];
+  rawRules: string[];
 }
 
 // Each spelling of loopback a request through sandbox-runtime's proxy can name: a deniedDomains
 // entry matches the address as the request names it, once sandbox-runtime has put it in its short
 // form, and a connection to 0.0.0.0 or [::] reaches a server listening on loopback.
 export const LOOPBACK_SPELLINGS: readonly string[] = ['localhost', '127.0.0.1', '[::1]', '0.0.0.0', '[::]'];
-
-// Paths sandbox-runtime keeps unwritable under the working directory that this sandbox opens again
-// in every checkout, each a regex on the path below the checkout: IDE folders, .mcp.json and the
-// commands and agents in .claude, which developers have their agents change, git's hooks,
-// without which git init and git clone stop at copying git's sample hooks, and .gitmodules,
-// without which a clone of a repository with submodules stops at checking it out. The rest of
-// what sandbox-runtime closes stays closed, as in Claude Code's own sandbox: .gitconfig, which git
-// does not read in a checkout of its own, and the shell and ripgrep startup files, and whatever a
-// later version adds. git's .git/config is opened through sandbox-runtime's own allowGitConfig. What the
-// policy closes stays closed.
-export const OPENED_IN_CHECKOUTS: readonly string[] = [
-  String.raw`/\.idea(/.*)?$`,
-  String.raw`/\.vscode(/.*)?$`,
-  String.raw`/\.claude/(commands|agents)(/.*)?$`,
-  String.raw`/\.mcp\.json$`,
-  String.raw`/\.git/hooks(/.*)?$`,
-  String.raw`/\.gitmodules$`,
-];
 
 // sandbox-runtime denies file-write-create and file-write-unlink in rules of their own, and a
 // later file-write* rule does not override those, so an override names all three operations.
@@ -90,99 +97,6 @@ export function ruleTargets(rules: readonly string[], tool: string): string[] {
     .map(r => r.slice(prefix.length, -1))
     .map(p => (p.startsWith('//') ? p.slice(1) : p))
     .map(p => p.replace(/\/\*\*$/, ''));
-}
-
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every(e => typeof e === 'string');
-
-// Why the helper must not run with this policy, or null. A policy whose shape the helper does not
-// recognise would otherwise give a sandbox without its read denies, since sandbox-runtime reads
-// everything it is not told to deny.
-export function policyProblem(policy: unknown): string | null {
-  if (!isObject(policy) || !isObject(policy.sandbox)) return 'it has no sandbox settings';
-  const { filesystem, network } = policy.sandbox;
-  if (!isObject(filesystem) || !isStrings(filesystem.denyRead) || filesystem.denyRead.length === 0) {
-    return 'it has no sandbox.filesystem.denyRead list';
-  }
-  if (!isObject(network) || !isStrings(network.allowedDomains)) return 'it has no sandbox.network.allowedDomains list';
-  const isPort = (p: unknown) => Number.isInteger(p) && (p as number) >= 1 && (p as number) <= 65535;
-  if (network.deniedLocalPorts !== undefined && !(Array.isArray(network.deniedLocalPorts) && network.deniedLocalPorts.every(isPort))) {
-    return 'its sandbox.network.deniedLocalPorts is not a list of ports';
-  }
-  const { credentials } = policy.sandbox;
-  if (credentials !== undefined) {
-    if (!isObject(credentials)) return 'its sandbox.credentials is not an object';
-    const { envVars, files } = credentials;
-    // An entry with another mode, or none, would be neither withheld nor masked, and a name that is
-    // not a variable name, such as one with a space, matches no variable, which stays visible.
-    const protects = (v: Record<string, unknown>) => v.mode === 'deny' || v.mode === 'mask';
-    const isVariable = (v: unknown) => isObject(v) && typeof v.name === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(v.name) && protects(v);
-    if (envVars !== undefined && !(Array.isArray(envVars) && envVars.every(isVariable))) {
-      return 'its sandbox.credentials.envVars is not a list of variables, each with a variable name and mode deny or mask';
-    }
-    const isFile = (f: unknown) => isObject(f) && typeof f.path === 'string' && f.path !== '' && protects(f);
-    if (files !== undefined && !(Array.isArray(files) && files.every(isFile))) {
-      return 'its sandbox.credentials.files is not a list of files, each with a path and mode deny or mask';
-    }
-  }
-  if (policy.permissions !== undefined) {
-    if (!isObject(policy.permissions)) return 'its permissions are not an object';
-    if (policy.permissions.deny !== undefined && !isStrings(policy.permissions.deny)) return 'its permissions.deny is not a list of rules';
-  }
-  return null;
-}
-
-// The policy's lists a developer adds to in their own ~/.claude/settings.json, under Claude Code's
-// own keys, so that the same file serves Claude Code's sandbox.
-const FILESYSTEM_LISTS = ['allowRead', 'allowWrite', 'denyRead', 'denyWrite'] as const;
-const NETWORK_LISTS = ['allowedDomains', 'deniedDomains', 'allowUnixSockets', 'allowMachLookup'] as const;
-
-// A path of a filesystem list as Claude Code reads one in user settings: / or // from the root, ~/
-// from the home folder, anything else from the Claude Code configuration folder, and a trailing /
-// dropped.
-function userPath(entry: string, home: string, configDir: string): string {
-  const path = entry.startsWith('/') || entry === '~' || entry.startsWith('~/') ? entry.replace(/^\/\//, '/') : resolve(configDir, entry);
-  return path.replace(/(.)\/+$/, '$1');
-}
-
-// Whether an entry opens everything: a bare *, with or without a port, or, in a list of paths, the
-// home folder or a folder above it, / and /Users among them.
-function opensEverything(entry: string, home: string, isPath: boolean): boolean {
-  if (entry.replace(/:[0-9]+$/, '') === '*') return true;
-  if (!isPath) return false;
-  const path = normalize(expandHome(entry, home)).replace(/\/\*\*$/, '').replace(/\/+$/, '') || '/';
-  return path.startsWith('/') && within(home, path, true);
-}
-
-// The policy with the developer's own entries added to its lists, as Claude Code merges the lists of
-// its settings layers. An entry that opens everything is left out; everything else is the
-// developer's to answer for, as it is in Claude Code's sandbox. A file that is not settings, or has
-// one of these lists in another shape, adds nothing.
-export function withDeveloperSettings(policy: SandboxSettings, developer: unknown, home: string, configDir = join(home, '.claude')): SandboxSettings {
-  const sandbox = isObject(developer) ? developer.sandbox : undefined;
-  if (!isObject(sandbox)) return policy;
-  const { filesystem = {}, network = {} } = sandbox;
-  if (!isObject(filesystem) || !isObject(network)) return policy;
-  const lists = [...FILESYSTEM_LISTS.map(key => filesystem[key]), ...NETWORK_LISTS.map(key => network[key])];
-  if (!lists.every(list => list === undefined || isStrings(list))) return policy;
-  const merged = structuredClone(policy);
-  const sb = (merged.sandbox ??= {});
-  const fs = (sb.filesystem ??= {});
-  const net = (sb.network ??= {});
-  for (const key of FILESYSTEM_LISTS) {
-    // A * is left out as written, before it would be read from ~/.claude.
-    const allow = key.startsWith('allow');
-    const entries = ((filesystem[key] ?? []) as string[])
-      .filter(entry => !allow || entry !== '*')
-      .map(entry => userPath(entry, home, configDir))
-      .filter(entry => !allow || !opensEverything(entry, home, true));
-    if (entries.length > 0) fs[key] = [...(fs[key] ?? []), ...entries];
-  }
-  for (const key of NETWORK_LISTS) {
-    const entries = ((network[key] ?? []) as string[]).filter(entry => key === 'deniedDomains' || !opensEverything(entry, home, key === 'allowUnixSockets'));
-    if (entries.length > 0) net[key] = [...(net[key] ?? []), ...entries];
-  }
-  return merged;
 }
 
 // Why sandboxed commands could reach the helper's socket under this configuration, or null. One
@@ -207,21 +121,22 @@ export function socketProblem(socket: string, config: SandboxRuntimeConfig, home
 // them again there when allowWrite opens the folder; its rules allow writes, so they are left out
 // for a folder that cannot be written. `real` resolves links, as /tmp to /private/tmp, for that
 // decision; a pattern in allowWrite does not count for it. helperFolder, the helper's socket
-// folder, cannot be written whatever the policy opens: a socket a command put there would decide
-// what runs outside the sandbox. Nor can the paths in protect, the installed copy and the user's
-// policy folder, whose code and policy decide what the sandbox allows; they can be read, so that
-// nosandbox runs, as a refusal, where it is not a call's first word, and Claude can read the policy.
+// folder, cannot be written whatever the configuration opens: a socket a command put there would
+// decide what runs outside the sandbox. Nor can protect, the installed copy, whose code decides what
+// the sandbox allows, and which can be read, so that nosandbox runs, as a refusal, where it is not a
+// call's first word; nor closeWrites, the project's settings files, which configure the sandbox.
 // configDir is opened for reading and its own files closed, see claudeCodeFiles. Under another
 // configuration folder than ~/.claude, ~/.claude is closed to reads, and linked, what the folder
 // links into it (linkedIntoDefault in host.ts), is opened again.
 export function buildConfig(
-  policy: SandboxSettings,
+  settings: SandboxSettings,
   {
     cwd,
     home,
     helperFolder,
     tmpDir,
     protect = [],
+    closeWrites = [],
     configDir = join(home, '.claude'),
     linked = [],
     real = (p: string) => p,
@@ -231,16 +146,18 @@ export function buildConfig(
     helperFolder?: string;
     tmpDir?: string;
     protect?: readonly string[];
+    closeWrites?: readonly string[];
     configDir?: string;
     linked?: readonly string[];
     real?: (p: string) => string;
   },
 ): BuiltConfig {
-  const sb = policy.sandbox ?? {};
+  const sb = settings.sandbox ?? {};
   const fs = sb.filesystem ?? {};
   const net = sb.network ?? {};
-  const deny = policy.permissions?.deny ?? [];
+  const deny = settings.permissions?.deny ?? [];
   const closedPorts = net.deniedLocalPorts ?? [];
+  const presets = (sb.seatbelt?.presets ?? []).flatMap(name => (PRESETS[name] ? [PRESETS[name]] : []));
 
   const claude = claudeCodeFiles(configDir, home);
   const helperWrites = [...claude.write, ...(tmpDir ? [tmpDir] : [])];
@@ -250,7 +167,10 @@ export function buildConfig(
 
   // Paths the helper adds are literal: a folder named `feature[1]` is not a glob.
   const literal = (path: string) => ({ path, literal: true as const });
-  const policyWriteDenies = [...(fs.denyWrite ?? []), ...ruleTargets(deny, 'Edit')].map(p => expandHome(p, home));
+  const writeDenies = [
+    ...[...(fs.denyWrite ?? []), ...ruleTargets(deny, 'Edit')].map(p => expandHome(p, home)),
+    ...[...claude.denyWrite, ...(helperFolder ? [helperFolder] : []), ...protect, ...closeWrites].map(literal),
+  ];
   const config: SandboxRuntimeConfig = {
     network: {
       allowedDomains: net.allowedDomains ?? [],
@@ -259,12 +179,11 @@ export function buildConfig(
       deniedDomains: [...(net.deniedDomains ?? []), ...closedPorts.flatMap(port => LOOPBACK_SPELLINGS.map(host => `${host}:${port}`))],
       allowUnixSockets: net.allowUnixSockets,
       allowLocalBinding: net.allowLocalBinding,
-      allowMachLookup: net.allowMachLookup,
+      allowMachLookup: [...new Set([...(net.allowMachLookup ?? []), ...presets.flatMap(p => p.machLookup ?? [])])],
     },
     filesystem: {
-      // sandbox-runtime's own switch for .git/config, which git writes for `push -u`, a branch's
-      // upstream and remotes. It is read from the configuration sandbox-runtime is set up with.
-      allowGitConfig: true,
+      // sandbox-runtime's own switch for .git/config, which the git preset turns on.
+      allowGitConfig: presets.some(p => p.allowGitConfig === true),
       denyRead: [...(fs.denyRead ?? []), ...ruleTargets(deny, 'Read'), ...claude.closed.map(literal)],
       allowRead: [...(fs.allowRead ?? []), ...claude.read.map(literal), ...linked.map(literal), ...protect.map(literal)],
       allowWrite: [...(fs.allowWrite ?? []), ...helperWrites.map(literal)],
@@ -274,6 +193,7 @@ export function buildConfig(
         ...claude.denyWrite.map(literal),
         ...(helperFolder ? [literal(helperFolder)] : []),
         ...protect.map(literal),
+        ...closeWrites.map(literal),
       ],
     },
     enableWeakerNetworkIsolation: sb.enableWeakerNetworkIsolation,
@@ -287,13 +207,24 @@ export function buildConfig(
   const { envVars, files, ...rest } = sb.credentials ?? {};
   const claudeFiles = claude.denyRead.map(path => ({ mode: 'deny' as const, path }));
   config.credentials = { ...rest, ...(envVars ? { envVars: asDeny(envVars) } : {}), files: [...asDeny(files ?? []), ...claudeFiles] };
-  return { config, openRoots: writable(cwd) ? [cwd] : [], policyWriteDenies, closedPorts };
+  return {
+    config,
+    writeDenies,
+    readDenies: config.credentials.files?.map(file => expandHome(file.path, home)) ?? [],
+    openRoots: writable(cwd) ? [cwd] : [],
+    closedPorts,
+    presetRules: presets.flatMap(p => (p.rules ? [p.rules] : [])),
+    checkout: [...new Set(presets.flatMap(p => p.checkout ?? []))],
+    create: [...new Set(presets.flatMap(p => p.create ?? []))],
+    rawRules: sb.seatbelt?.rules ?? [],
+  };
 }
 
 // What the sandbox opens and closes of a Claude Code configuration folder, ~/.claude unless
 // CLAUDE_CONFIG_DIR names another, as Claude Code's own sandbox does of its own: the folder is read,
 // the shell snapshots Claude Code sources before every Bash call among it; its login file and
-// backups are closed to reads, as credential files, so that no allowRead opens them; its settings,
+// backups are closed to reads, as credential files, so that no allowRead opens them, and so is
+// ~/.claude.json, where Claude Code keeps the login of the default folder; its settings,
 // remote settings, login file and plugins are closed to writes; and its jobs folder, where Claude
 // Code restarts a background session from, is opened for writing. Under another folder, ~/.claude,
 // the default folder, is another account's and is closed to reads, as a denyRead entry, so that an
@@ -306,26 +237,11 @@ export function claudeCodeFiles(
   const defaultDir = join(home, '.claude');
   return {
     read: [configDir],
-    denyRead: [at('.claude.json'), at('backups')],
-    denyWrite: [at('settings.json'), at('remote-settings.json'), at('.claude.json'), at('plugins')],
+    denyRead: [...new Set([at('.claude.json'), join(home, '.claude.json')]), at('backups')],
+    denyWrite: [...new Set([at('settings.json'), at('remote-settings.json'), at('.claude.json'), join(home, '.claude.json')]), at('plugins')],
     write: [at('jobs')],
     closed: configDir === defaultDir ? [] : [defaultDir],
   };
-}
-
-// The policy with its paths under ~/.claude moved to the session's configuration folder, so that what
-// the policy says of ~/.claude it says of the folder a session runs under. The developer's settings
-// are not moved: there a path means what it says, so that one can open part of ~/.claude again.
-export function forConfigDir(policy: SandboxSettings, configDir: string, home: string): SandboxSettings {
-  const defaultDir = join(home, '.claude');
-  if (configDir === defaultDir) return policy;
-  const move = (p: string) => (p === '~/.claude' || p === defaultDir ? configDir : p.startsWith('~/.claude/') ? join(configDir, p.slice('~/.claude/'.length)) : p.startsWith(`${defaultDir}/`) ? join(configDir, p.slice(defaultDir.length + 1)) : p);
-  const moved = structuredClone(policy);
-  const fs = moved.sandbox?.filesystem;
-  if (fs) for (const key of ['allowRead', 'allowWrite', 'denyRead', 'denyWrite'] as const) if (fs[key]) fs[key] = fs[key].map(move);
-  const files = moved.sandbox?.credentials?.files;
-  if (files) for (const file of files) file.path = move(file.path);
-  return moved;
 }
 
 // The Claude Code configuration folder a session runs under: CLAUDE_CONFIG_DIR, as Claude Code
@@ -335,15 +251,15 @@ export function configDirOf(value: string | undefined, home: string): string {
 }
 
 // Why the sandbox must not take its settings from this configuration folder, or null. The folder's
-// settings.json adds to the policy, excludedCommands included, so a folder whose settings.json a
-// sandboxed command could have written would let a command decide what runs outside the sandbox.
-// So the folder must be absolute, and its settings.json closed to commands by the policy alone:
-// policy is the policy without the developer's settings, which the folder itself would supply.
-export function configDirProblem(policy: SandboxSettings, configDir: string, check: FileCheck): string | null {
+// settings.json and its .claude.json, which records what Claude Code trusts, decide what the sandbox
+// allows, excludedCommands included, so a folder a sandboxed command could have written would let a
+// command decide what runs outside the sandbox. So the folder must be absolute, and its settings.json
+// closed to commands by the other layers: settings is the configuration without the folder's own,
+// which would supply it.
+export function configDirProblem(settings: SandboxSettings, configDir: string, check: FileCheck): string | null {
   if (!configDir.startsWith('/')) return `CLAUDE_CONFIG_DIR is ${configDir}, which is not an absolute path`;
-  const built = buildConfig(policy, { cwd: '/var/empty', home: check.home });
-  const settings = join(configDir, 'settings.json');
-  if (writeRefusal(built, settings, check) === null) {
+  const built = buildConfig(settings, { cwd: '/var/empty', home: check.home });
+  if (writeRefusal(built, join(configDir, 'settings.json'), check) === null) {
     return `the Claude Code configuration folder ${configDir} lies where sandboxed commands may write, so its settings.json could have been written by one`;
   }
   return null;
@@ -530,24 +446,8 @@ export function searchRefusal(built: BuiltConfig, path: string, check: FileCheck
   return null;
 }
 
-// The project settings files whose excludedCommands apply to a command run in cwd: Claude Code
-// merges excludedCommands from every settings layer, and with its own sandbox off nothing else
-// reads a repository's list. Both the repository's root and cwd are named, since a session can
-// start in either; the helper reads each existing file once. A .claude/settings.local.json is not
-// among them: it is gitignored, and a sandboxed command can write it, so an exclusion written
-// there would let the next matching call out of the sandbox without anyone seeing it.
-export function projectSettingsFiles(cwd: string, git: GitRepository | null): string[] {
-  const dirs = [...new Set([...(git ? [git.toplevel] : []), cwd])];
-  return dirs.map(dir => join(dir, '.claude', 'settings.json'));
-}
-
-// The excludedCommands of every settings layer, each pattern once.
-export function exclusionPatterns(layers: readonly (SandboxSettings | null)[]): string[] {
-  return [...new Set(layers.flatMap(layer => layer?.sandbox?.excludedCommands ?? []))];
-}
-
-// A write deny as a Seatbelt filter: a path as a subpath, a glob as the regex sandbox-runtime
-// would make of it.
+// A deny as a Seatbelt filter: a path as a subpath, a glob as the regex sandbox-runtime would make of
+// it.
 export function denyFilter(entry: string | { path: string; literal: true }): string {
   if (typeof entry !== 'string') return `(subpath ${JSON.stringify(entry.path)})`;
   if (!/[*?[]/.test(entry)) return `(subpath ${JSON.stringify(entry)})`;
@@ -579,40 +479,47 @@ function globSource(pattern: string): string {
   return rx;
 }
 
-// The static rules file followed by the rules that open paths under each root, and then the
-// policy's write denies again: Seatbelt applies the last rule that matches, so without them an
-// opening would override a deny on the same path, such as one on a file in a checkout's
-// .vscode.
-export function extraRules(
-  roots: readonly string[],
-  base: string,
-  policyWriteDenies: readonly (string | { path: string; literal: true })[] = [],
-  closedPorts: readonly number[] = [],
-): string {
-  const opened = roots.flatMap(root =>
-    OPENED_IN_CHECKOUTS.map(rx => `(allow ${WRITE_OPERATIONS} (require-all (subpath ${JSON.stringify(root)}) (regex #"${rx}")))`),
-  );
+// What the sandbox appends to sandbox-runtime's profile, in this order: the presets' rules; what the
+// presets open again below each root, the folder a call starts in when allowWrite opens it, and the
+// names they let it create there; the configuration's own rules; then the closed ports, every write
+// deny and every credential file, stated again. Seatbelt applies the last rule that matches, so no
+// preset and no rule of the configuration's own opens a credential file, a written-off path or a
+// closed port.
+export function extraRules({
+  roots = [],
+  presetRules = [],
+  checkout = [],
+  create = [],
+  rawRules = [],
+  closedPorts = [],
+  writeDenies = [],
+  readDenies = [],
+}: {
+  roots?: readonly string[];
+  presetRules?: readonly string[];
+  checkout?: readonly string[];
+  create?: readonly string[];
+  rawRules?: readonly string[];
+  closedPorts?: readonly number[];
+  writeDenies?: readonly (string | Literal)[];
+  readDenies?: readonly (string | Literal)[];
+}): string {
+  const opened = roots.flatMap(root => checkout.map(rx => `(allow ${WRITE_OPERATIONS} (require-all (subpath ${JSON.stringify(root)}) (regex #"${rx}")))`));
   // Without a root there is nothing to create: an allow with no path in it would allow it anywhere.
-  const created = roots.flatMap(root => [join(root, '.claude'), join(root, '.git')].map(p => `(literal ${JSON.stringify(p)})`));
+  const created = roots.flatMap(root => create.map(name => `(literal ${JSON.stringify(join(root, name))})`));
   return [
-    base,
+    ...(presetRules.length > 0 ? ["; The configuration's presets.", ...presetRules] : []),
+    ...(opened.length > 0 ? ['; What the presets open again below the folder a call starts in, which sandbox-runtime closes there.', ...opened] : []),
+    ...(created.length > 0 ? ['; What the presets let the folder a call starts in create, which sandbox-runtime still keeps from being moved.', `(allow file-write-create ${created.join(' ')})`] : []),
+    ...(rawRules.length > 0 ? ["; The configuration's own rules.", ...rawRules] : []),
     ...(closedPorts.length > 0
       ? [
-          "; The ports on localhost the policy's deniedLocalPorts closes, to the command's own connections. buildConfig denies them to the proxy.",
+          "; The ports on localhost deniedLocalPorts closes, to the command's own connections. buildConfig denies them to the proxy.",
           `(deny network-outbound ${closedPorts.map(port => `(remote ip "localhost:${port}")`).join(' ')})`,
         ]
       : []),
-    '; What sandbox-runtime closes in the checkouts of its own that this sandbox opens: IDE folders, .mcp.json, .claude/commands and agents, .git/hooks and .gitmodules.',
-    ...opened,
-    ...(created.length > 0
-      ? [
-          '; A checkout without .claude or .git can create one, so git init works there. sandbox-runtime still keeps them from being removed or renamed.',
-          `(allow file-write-create ${created.join(' ')})`,
-        ]
-      : []),
-    ...(policyWriteDenies.length > 0
-      ? ['; What the policy closes stays closed.', `(deny ${WRITE_OPERATIONS} ${policyWriteDenies.map(denyFilter).join(' ')})`]
-      : []),
+    ...(writeDenies.length > 0 ? ['; What is closed to writes stays closed.', `(deny ${WRITE_OPERATIONS} ${writeDenies.map(denyFilter).join(' ')})`] : []),
+    ...(readDenies.length > 0 ? ['; The credential files stay closed to reads.', `(deny file-read* ${readDenies.map(denyFilter).join(' ')})`] : []),
   ].join('\n');
 }
 

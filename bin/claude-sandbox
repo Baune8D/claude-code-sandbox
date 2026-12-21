@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# claude-sandbox enable [folder] | disable [folder] | status [folder] — see lib/cli.ts. Runs on the
+# installed copy's own Node, or the one PATH finds in a checkout.
+
+set -u
+here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+# shellcheck source=SCRIPTDIR/../lib/helper-client.sh disable=SC1091  # the client is checked on its own
+. "$here/../lib/helper-client.sh" || { echo "claude-sandbox: could not load $here/../lib/helper-client.sh" >&2; exit 1; }
+{ read -r _; read -r _; read -r node; read -r _; read -r _; } < <(helper_locations "$here" /)
+exec "$node" --disable-warning=ExperimentalWarning "$here/../lib/cli.ts" "$@"
