@@ -237,6 +237,18 @@ exits "nor a skill there the folder does not link" 2 "$(in_config "$(input Read 
 exactly "while a skill the folder links can, through the link" "exit 0" "$(in_config "$(input Read "$CONFIG/skills/shared/SKILL.md")")"
 exactly "and the linked CLAUDE.md" "exit 0" "$(in_config "$(input Read "$CONFIG/CLAUDE.md")")"
 exactly "and the default folder stays readable in a session of its own" "exit 0" "$(file_check "$(input Read "$FAKE_HOME/.claude/projects/p/s-1.jsonl")")"
+# Only links to something inside ~/.claude open it: one to all of it would undo the closing, and one
+# elsewhere is the policy's to decide.
+ln -s "$FAKE_HOME/.claude" "$CONFIG/whole"
+ln -s "$FAKE_HOME/Documents" "$CONFIG/elsewhere"
+exits "a link to all of ~/.claude opens nothing" 2 "$(in_config "$(input Read "$CONFIG/whole/projects/p/s-1.jsonl")")"
+exits "nor does a link elsewhere, to a folder the policy closes" 2 "$(in_config "$(input Read "$CONFIG/elsewhere/notes.md")")"
+# Claude Code's own folders are the session's folder's, so Claude's tools write the shared CLAUDE.md
+# and agents through the folder's links, as they write the default folder's in a session of its own.
+mkdir -p "$FAKE_HOME/.claude/agents" && ln -s "$FAKE_HOME/.claude/agents" "$CONFIG/agents"
+exactly "Claude's tools write the CLAUDE.md the folder links, which lies in ~/.claude" "exit 0" "$(in_config "$(input Edit "$CONFIG/CLAUDE.md")")"
+exactly "and an agent in the agents folder it links" "exit 0" "$(in_config "$(input Write "$CONFIG/agents/reviewer.md")")"
+exits "but nothing else of ~/.claude" 2 "$(in_config "$(input Write "$FAKE_HOME/.claude/projects/p/MEMORY.md")")"
 out=$(CLAUDE_CONFIG_DIR="$APP/.claude-config" file_check "$(input Read "$APP/a")")
 check "a configuration folder where commands may write is refused, since a command could have written its settings" "lies where sandboxed commands may write" "$out"
 exits "with exit 2" 2 "$out"

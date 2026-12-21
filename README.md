@@ -378,8 +378,9 @@ socket to `allowUnixSockets` in your own settings: `~/.orbstack/run/docker.sock`
 
 ### Adding to it
 
-Add entries in your own `~/.claude/settings.json`, under Claude Code's own keys, so that the same
-file would serve Claude Code's sandbox:
+Add entries in your own settings, the `settings.json` of the session's Claude Code configuration
+folder (`~/.claude/settings.json` unless `CLAUDE_CONFIG_DIR` names another folder), under Claude
+Code's own keys, so that the same file would serve Claude Code's sandbox:
 
 ```json
 {
@@ -407,7 +408,8 @@ as `~/.rbenv/versions`, which the policy keeps closed. Add that folder to `allow
 
 The helper and the file check append each entry after the policy's, as Claude Code merges the
 lists of its settings layers, and they read paths the way Claude Code reads paths in user
-settings: `/` from the root, `~/` from the home folder, and anything else from `~/.claude`. A
+settings: `/` from the root, `~/` from the home folder, and anything else from the configuration
+folder. A
 filesystem entry counts from the next call. A network entry changes the proxy, so the next call
 starts a new helper.
 
@@ -426,7 +428,7 @@ and which a sandboxed command could write unseen.
 
 To close something the shipped policy opens, put a whole policy of your own in
 `~/.config/claude-code-sandbox/policy.json`. It replaces the shipped one. Start from a copy of
-`policy/settings.json`. Your `~/.claude/settings.json` still adds to it.
+`policy/settings.json`. Your settings still add to it.
 
 Neither sandboxed commands nor Claude's file tools can write that folder or the installed copy,
 whatever a policy opens: the helper adds both to every profile's write denies. Both stay readable,
@@ -512,8 +514,10 @@ on a running helper. It allows:
 - Read what a sandboxed command may read;
 - Grep and Glob, a search of a folder that is readable and has nothing closed below it;
 - Edit, Write and NotebookEdit what a sandboxed command may write, plus Claude Code's own folders,
-  which commands only read: `~/.claude/plans`, every project's auto memory, `~/.claude/CLAUDE.md`,
-  and `~/.claude/skills`, `agents` and `commands`.
+  which commands only read: in the session's configuration folder, the plans, every project's auto
+  memory, `CLAUDE.md`, and `skills`, `agents` and `commands`. Through a link there into
+  `~/.claude`, as an account shares `CLAUDE.md` and `agents` with the default one, that is the
+  linked file in `~/.claude`.
 
 It checks the one absolute path a tool names, as given, and follows the links in it as the kernel
 would. A path that is not absolute, or not in normal form (with `.` or `..` parts), is refused,
@@ -692,7 +696,8 @@ installed copy ignores:
 - `CC_SANDBOX_SOCKET` moves the socket.
 - `CC_SANDBOX_DAEMON` names another helper.
 - `CC_SANDBOX_POLICY` names another policy.
-- `CC_SANDBOX_USER_SETTINGS` names another file in place of `~/.claude/settings.json`.
+- `CC_SANDBOX_USER_SETTINGS` names another file in place of the configuration folder's
+  `settings.json`.
 
 Two more work everywhere:
 

@@ -70,6 +70,13 @@ Hold every change against these:
   The sandbox takes no settings from a folder whose `settings.json` the policy alone lets commands
   write (`configDirProblem()`): `CLAUDE_CONFIG_DIR` comes from the environment, which a repository
   can reach.
+- **Under another configuration folder, `~/.claude` is another account's** and closed to reads, as
+  a `denyRead` entry, apart from what the session's folder links into it, directly or in `skills`
+  (`linkedIntoDefault()` in `lib/host.ts`). Only a link to something strictly inside `~/.claude`
+  counts: one to all of it would undo the closing, and one elsewhere is the policy's to decide. The
+  policy's `~/.claude` entries move to the session's folder (`forConfigDir()`); the developer's
+  settings do not, so they can open part of `~/.claude` again. Claude's tools write the files the
+  folder links, as they write the default folder's own in a session of its own.
 
 ## The guard and the file check
 
