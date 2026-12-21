@@ -6,14 +6,14 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type GitRepository, type SandboxSettings, policyProblem, withDeveloperSettings } from './policy.ts';
+import { type GitRepository, type SandboxSettings, configDirOf, configDirProblem, policyProblem, withDeveloperSettings } from './policy.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
 export const INSTALLED = existsSync(join(ROOT, 'INSTALLED'));
 // The policy comes with the sandbox, and a policy.json in the user's own folder replaces it whole,
-// for a user who wants to close something the shipped one opens; ~/.claude/settings.json can only
-// add to it. CC_SANDBOX_POLICY is for the test suites, and an installed copy ignores it, since a
+// for a user who wants to close something the shipped one opens; the developer's Claude Code
+// settings can only add to it. CC_SANDBOX_POLICY is for the test suites, and an installed copy ignores it, since a
 // repository's settings could set it too.
 const SHIPPED_POLICY = join(ROOT, 'policy', 'settings.json');
 export const CONFIG_FOLDER = join(homedir(), '.config', 'claude-code-sandbox');
@@ -31,15 +31,22 @@ export const protectedPaths = (): string[] => [CONFIG_FOLDER, ...(INSTALLED ? [R
 
 export const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-// The developer's own Claude Code settings, whose sandbox lists add to the policy's, and whose
-// excludedCommands the helper honours. CC_SANDBOX_USER_SETTINGS is for the test suites, which
-// run with the developer's own home folder; an installed copy ignores it, as it does
-// CC_SANDBOX_POLICY.
-export const userSettingsFile = (): string => (!INSTALLED && process.env.CC_SANDBOX_USER_SETTINGS) || join(homedir(), '.claude', 'settings.json');
+// The Claude Code configuration folder of this process's session: CLAUDE_CONFIG_DIR, or ~/.claude.
+// The helper serves one folder, the one of the call that started it, and checks each call's against
+// it; the file check and the session hook run in the session's own environment.
+export const configDir = (): string => configDirOf(process.env.CLAUDE_CONFIG_DIR, homedir());
 
-// The policy, with the developer's own entries added. A developer file that is missing or cannot
-// be parsed adds nothing, and refuses nothing either.
-export function readPolicy(): SandboxSettings {
+// The developer's own Claude Code settings, in the session's configuration folder, whose sandbox
+// lists add to the policy's, and whose excludedCommands the helper honours.
+// CC_SANDBOX_USER_SETTINGS is for the test suites, which run with the developer's own home folder;
+// an installed copy ignores it, as it does CC_SANDBOX_POLICY.
+export const userSettingsFile = (dir: string): string => (!INSTALLED && process.env.CC_SANDBOX_USER_SETTINGS) || join(dir, 'settings.json');
+
+// How the helper and the file check match the policy's paths on this Mac, for configDirProblem.
+const MAC_CHECK = () => ({ home: homedir(), resolve: resolvedWithCase, resolveDeny: resolvedDenyWithCase, resolveTarget: resolvedTargetWithCase });
+
+// The policy as its file has it, without the developer's settings.
+export function readBasePolicy(): SandboxSettings {
   const file = policyFile();
   let policy: unknown;
   try {
@@ -49,13 +56,23 @@ export function readPolicy(): SandboxSettings {
   }
   const problem = policyProblem(policy);
   if (problem) throw new Error(`the sandbox policy in ${file} cannot be used: ${problem}`);
+  return policy as SandboxSettings;
+}
+
+// The policy, with the developer's own entries from the configuration folder's settings added. A
+// folder the sandbox must not take settings from throws, with the reason. A developer file that is
+// missing or cannot be parsed adds nothing, and refuses nothing either.
+export function readPolicy(dir: string): SandboxSettings {
+  const policy = readBasePolicy();
+  const problem = configDirProblem(policy, dir, MAC_CHECK());
+  if (problem) throw new Error(problem);
   let developer: unknown = null;
   try {
-    developer = JSON.parse(readFileSync(userSettingsFile(), 'utf8'));
+    developer = JSON.parse(readFileSync(userSettingsFile(dir), 'utf8'));
   } catch {
     // No settings of the developer's own.
   }
-  return withDeveloperSettings(policy as SandboxSettings, developer, homedir());
+  return withDeveloperSettings(policy, developer, homedir(), dir);
 }
 
 // A link resolved where the path exists, and the path as given where it does not.

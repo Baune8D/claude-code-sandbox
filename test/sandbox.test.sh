@@ -14,6 +14,8 @@
 # suite's own and is stopped when the suite ends.
 
 set -u
+# A session of another account sets CLAUDE_CONFIG_DIR for everything it starts; the cases name their own.
+unset CLAUDE_CONFIG_DIR
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PREFIX="$ROOT/bin/claude-sandbox-prefix"
@@ -35,7 +37,7 @@ cleanup() {
     for pid in "$WORK"/*/daemon.sock.pid "$CLAUDE_TMP/${PROBE:?}"/h/daemon.sock.pid; do [[ -f $pid ]] && kill "$(cat "$pid")" 2>/dev/null; done
     rm -rf "$WORK" "$JOB_DIR" "$CLAUDE_TMP/${PROBE:?}" "$HOME/.claude/ide/$PROBE" "$HOME/.cache/claude-sandbox/zz-probe-$$" "$READONLY_PROBE" \
         "$CLOSED_SOCKETS" "$OPEN_SOCKET" "$JETBRAINS_PROBE" "$APP_SUPPORT_PROBE" "$HOME_PROBE" "$HOME_PROBE.txt" "$HOME/.claude/backups/$PROBE" "$HOME/$PROBE-equal" "$HOME/$PROBE-linked" "$HOME/$PROBE-glob" \
-        "$HOME/$PROBE-credequal" "$HOME/$PROBE-creddir" "$HOME/.config/claude-code-sandbox/$PROBE"
+        "$HOME/$PROBE-credequal" "$HOME/$PROBE-creddir" "$HOME/.config/claude-code-sandbox/$PROBE" "$HOME/$PROBE-config" "$HOME/$PROBE-cfgopened"
 }
 trap cleanup EXIT
 
@@ -561,6 +563,36 @@ for n in 1 2 3; do
 done
 check "the third unconfirmed call in a row stops the session" "exit 2" "$out"
 check "and the stopped session is refused from then on" "may have run outside the sandbox (echo same" "$(guard pre-tool s-mine)"
+
+# Under another Claude Code configuration folder, as an account of claude-code-accounts runs: a helper
+# of its own, for that folder, which reads the folder's settings rather than the suite's developer
+# file. The folder is in the home folder, which the policy does not let commands write.
+CONFIG="$HOME/$PROBE-config"
+mkdir -p "$CONFIG/shell-snapshots" "$CONFIG/backups" && echo x > "$CONFIG/shell-snapshots/snapshot.sh" && echo x > "$CONFIG/.claude.json" &&
+    echo x > "$CONFIG/backups/b.json" && mkdir -p "$HOME/$PROBE-cfgopened" && echo x > "$HOME/$PROBE-cfgopened/file" || exit 1
+jq -n --arg opened "$HOME/$PROBE-cfgopened" '{sandbox: {filesystem: {allowRead: [$opened]}}}' > "$CONFIG/settings.json"
+# config_call <config dir> <socket group> <command> — a Bash-tool call of a session under that folder.
+config_call() {
+    (unset CC_SANDBOX_USER_SETTINGS; CLAUDE_CONFIG_DIR="$1" CC_SANDBOX_SOCKET="$WORK/$2/daemon.sock" CC_SANDBOX_LOG="$WORK/other.log" bash_call "$3")
+}
+check "under CLAUDE_CONFIG_DIR, a command reads the folder, where Claude Code keeps the shell snapshots it sources" "readable" \
+    "$(config_call "$CONFIG" config "cat $(printf %q "$CONFIG/shell-snapshots/snapshot.sh") >/dev/null 2>&1 && echo readable || echo blocked")"
+check "but not its login file" "blocked" \
+    "$(config_call "$CONFIG" config "cat $(printf %q "$CONFIG/.claude.json") >/dev/null 2>&1 && echo readable || echo blocked")"
+check "nor its backups" "blocked" \
+    "$(config_call "$CONFIG" config "cat $(printf %q "$CONFIG/backups/b.json") >/dev/null 2>&1 && echo readable || echo blocked")"
+check "and cannot write its settings" "Operation not permitted" "$(config_call "$CONFIG" config "echo {} > $(printf %q "$CONFIG/settings.json")")"
+check "while it writes its jobs folder, where Claude Code restarts a background session from" "wrote" \
+    "$(config_call "$CONFIG" config "mkdir -p $(printf %q "$CONFIG/jobs/x") && echo wrote")"
+check "the folder's settings add to the policy" "readable" \
+    "$(config_call "$CONFIG" config "cat $(printf %q "$HOME/$PROBE-cfgopened/file") >/dev/null 2>&1 && echo readable || echo blocked")"
+check "and the suite's own developer file adds nothing there" "blocked" \
+    "$(config_call "$CONFIG" config "cat $(printf %q "$HOME_PROBE/marker") >/dev/null 2>&1 && echo readable || echo blocked")"
+check "a call from another configuration folder is refused by that folder's helper" "serves the Claude Code configuration folder $CONFIG" \
+    "$(config_call "$HOME/.claude" config 'echo ran')"
+mkdir -p "$REPO/.claude-config"
+check "a configuration folder where commands may write is refused, since a command could have written its settings" "lies where sandboxed commands may write" \
+    "$(config_call "$REPO/.claude-config" badconfig 'echo ran')"
 
 helper_pid() { cat "$CC_SANDBOX_SOCKET.pid" 2>/dev/null; }
 

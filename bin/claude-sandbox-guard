@@ -83,7 +83,7 @@ esac
 
 # shellcheck source=SCRIPTDIR/../lib/helper-client.sh disable=SC1091  # the client is checked on its own
 . "$here/../lib/helper-client.sh" || refuse "could not load $here/../lib/helper-client.sh"
-{ read -r socket; read -r daemon; read -r node; } < <(helper_locations "$here")
+{ read -r socket; read -r daemon; read -r node; read -r config_dir; } < <(helper_locations "$here")
 
 input=$(cat) || refuse "could not read the hook's input"
 /usr/bin/jq -e 'type == "object"' <<<"$input" > /dev/null 2>&1 || refuse "the hook's input is not JSON"
@@ -165,8 +165,8 @@ fi
 # dangerouslyDisableSandbox, which gives the session a pass out of the sandbox for that command.
 # The command goes straight from the hook's input, since $command lost the newlines it may end in,
 # which the call the helper sees keeps.
-body=$(/usr/bin/jq -c --arg cwd "$cwd" --arg shell "${CLAUDE_CODE_SHELL:-bash}" --arg session "$session" --arg id "$tool_use_id" \
-    '{cwd: $cwd, shell: $shell} + if $id != "" then {sessionId: $session, toolUseId: $id,
+body=$(/usr/bin/jq -c --arg cwd "$cwd" --arg shell "${CLAUDE_CODE_SHELL:-bash}" --arg session "$session" --arg id "$tool_use_id" --arg config "$config_dir" \
+    '{cwd: $cwd, shell: $shell, configDir: $config} + if $id != "" then {sessionId: $session, toolUseId: $id,
         command: (.tool_input.command // "" | if type == "string" then . else tojson end),
         unsandboxed: (.tool_input.dangerouslyDisableSandbox == true)} else {} end' <<<"$input") ||
     refuse "could not describe the check to the sandbox helper"

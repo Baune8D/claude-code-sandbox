@@ -63,6 +63,13 @@ Hold every change against these:
 - **The installed copy and the user's policy folder are closed to commands and to Claude's file
   tools** whatever a policy opens (`protectedPaths()` in `lib/host.ts`): their code and policy
   decide what the sandbox allows.
+- **The Claude Code configuration folder is the session's**, `CLAUDE_CONFIG_DIR` or `~/.claude`:
+  its `settings.json` adds to the policy, and Claude Code's own files in it are opened and closed
+  in code (`claudeCodeFiles()` in `lib/policy.ts`), as Claude Code's own sandbox does for its
+  folder. Each folder has a helper of its own, and a helper refuses a call from another folder.
+  The sandbox takes no settings from a folder whose `settings.json` the policy alone lets commands
+  write (`configDirProblem()`): `CLAUDE_CONFIG_DIR` comes from the environment, which a repository
+  can reach.
 
 ## The guard and the file check
 

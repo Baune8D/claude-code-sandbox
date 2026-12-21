@@ -29,7 +29,8 @@ GUARD="$WORK/copy/bin/claude-sandbox-guard"
 PREFIX="$WORK/copy/bin/claude-sandbox-prefix"
 ln -s "$PREFIX" "$WORK/elsewhere/prefix-link"
 printf '#!/bin/sh\nexec "$@"\n' > "$WORK/elsewhere/other-prefix" && chmod +x "$WORK/elsewhere/other-prefix"
-unset CC_SANDBOX_DAEMON FAKE_HELPER_CHECK
+# A session of another account sets CLAUDE_CONFIG_DIR for everything it starts; the cases name their own.
+unset CC_SANDBOX_DAEMON FAKE_HELPER_CHECK CLAUDE_CONFIG_DIR
 export FAKE_HELPER_LOG="$WORK/helper.log"
 
 # exactly <name> <expected> <actual>
@@ -68,6 +69,8 @@ check "and says nothing" "exit 0" "$(guard pre-tool | head -n 1)"
 check "a prompt passes too" "exit 0" "$(guard prompt)"
 check "the guard starts the helper when none answers" "/check" "$(jq -r .url "$FAKE_HELPER_LOG" | sort -u)"
 check "and tells it the hook's working directory" "\"cwd\":\"$WORK\"" "$(tail -n 1 "$FAKE_HELPER_LOG")"
+CLAUDE_CONFIG_DIR="$HOME/.claude-other" guard pre-tool > /dev/null
+check "and the session's Claude Code configuration folder, which the helper checks against its own" "\"configDir\":\"$HOME/.claude-other\"" "$(tail -n 1 "$FAKE_HELPER_LOG")"
 guard pre-tool > /dev/null
 check "a call's check registers it by its session and tool_use_id, with its command, unflagged" \
     '"sessionId":"s-1","toolUseId":"toolu_1","command":"echo hi","unsandboxed":false}' "$(tail -n 1 "$FAKE_HELPER_LOG")"

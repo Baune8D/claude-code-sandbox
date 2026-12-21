@@ -32,7 +32,8 @@ ln -s "$PREFIX" "$WORK/elsewhere/claude-sandbox-prefix"
 
 export FAKE_HELPER_LOG="$WORK/helper.log"
 : > "$FAKE_HELPER_LOG"
-unset CC_SANDBOX_DAEMON
+# A session of another account sets CLAUDE_CONFIG_DIR for everything it starts; the cases name their own.
+unset CC_SANDBOX_DAEMON CLAUDE_CONFIG_DIR
 TAIL="&& pwd -P >| $WORK/cwd"
 
 # exactly <name> <expected> <actual>
@@ -83,6 +84,26 @@ r = subprocess.run(sys.argv[1:], stdin=a, capture_output=True, text=True)
 print(r.stdout + r.stderr)' "$PREFIX" "eval 'echo ran' < /dev/null $TAIL")
 check "a call with a socket as stdin and no SHLVL runs" "ran" "$rc_out"
 check "without sourcing ~/.bashrc" "absent" "$([[ $rc_out == *bashrc-ran* ]] && echo present || echo absent)"
+
+# The session's Claude Code configuration folder goes with every call, for the helper to check
+# against the one it serves: CLAUDE_CONFIG_DIR without a trailing slash, or ~/.claude.
+CLAUDE_CONFIG_DIR='' bash_call "eval 'true' < /dev/null $TAIL" > /dev/null
+check "a call names ~/.claude as its configuration folder when CLAUDE_CONFIG_DIR is empty" "\"configDir\":\"$HOME/.claude\"" "$(last_request)"
+CLAUDE_CONFIG_DIR="$HOME/.claude-other/" bash_call "eval 'true' < /dev/null $TAIL" > /dev/null
+check "and the folder CLAUDE_CONFIG_DIR names, without its trailing slash" "\"configDir\":\"$HOME/.claude-other\"" "$(last_request)"
+
+# Each configuration folder has a socket of its own, so a session of another account reaches a helper
+# with that account's settings and proxy.
+# shellcheck source=SCRIPTDIR/../lib/helper-client.sh
+. "$ROOT/lib/helper-client.sh"
+socket_a=$(helper_socket "$HOME/.claude-a")
+check "a configuration folder's socket is in the helper folder" "$HOME/.cache/claude-sandbox/" "$socket_a"
+name_a=$(basename "$socket_a")
+exactly "and named by a short checksum, since a socket path holds at most 104 bytes" "11" "${#name_a}"
+check "another folder has another socket" "different" "$([[ $(helper_socket "$HOME/.claude-b") != "$socket_a" ]] && echo different || echo same)"
+exactly "the same folder always the same one" "$socket_a" "$(helper_socket "$HOME/.claude-a")"
+exactly "a trailing slash names the same folder" "$HOME/.claude-a" "$(CLAUDE_CONFIG_DIR="$HOME/.claude-a//" helper_config_dir)"
+exactly "an unset CLAUDE_CONFIG_DIR is ~/.claude" "$HOME/.claude" "$(env -u CLAUDE_CONFIG_DIR bash -c '. "$1"; helper_config_dir' _ "$ROOT/lib/helper-client.sh")"
 
 # shellcheck disable=SC2016  # the shell the helper's reply starts expands it, as in Claude Code's own call
 check "carried command text reaches the helper, even with CLAUDE_PROJECT_DIR set" "carried" \

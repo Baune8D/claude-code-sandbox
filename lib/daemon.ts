@@ -5,7 +5,10 @@
 //     node daemon.ts --spawn <socket>    start one in the background unless one answers, and wait
 //
 // It sets sandbox-runtime and its filtering proxy up once, from the sandbox's policy, and answers
-// POST /wrap with the fields of its reply, each ended by a NUL byte:
+// POST /wrap with the fields of its reply, each ended by a NUL byte. A helper serves one Claude Code
+// configuration folder, the CLAUDE_CONFIG_DIR of the call that started it, whose settings add to the
+// policy: the prefix keeps a socket for each folder, and a request that names another folder is
+// refused.
 //
 // POST /check answers the guard's hooks: `ok` when a call in the request's cwd would be wrapped,
 // or the same `refused` or `restart` reply /wrap would give. A check for a tool call registers it,
@@ -35,11 +38,12 @@ import { fileURLToPath } from 'node:url';
 import { COMMAND_TEXT_VAR, commandText } from './command-text.ts';
 import { answers, startDetached } from './daemon-process.ts';
 import { Passes, decide } from './decide.ts';
-import { gitRepository, message, protectedPaths, readPolicy, real, resolved, userSettingsFile } from './host.ts';
+import { configDir, gitRepository, message, protectedPaths, readPolicy, real, resolved, userSettingsFile } from './host.ts';
 import {
   type GitRepository,
   type SandboxSettings,
   buildConfig,
+  configDirOf,
   exclusionPatterns,
   extraRules,
   injectRules,
@@ -58,6 +62,7 @@ interface WrapRequest {
   shell: string;
   commandText: string | null;
   sessionId?: string | null;
+  configDir?: string | null;
 }
 
 if (process.argv[2] === '--spawn') {
@@ -71,6 +76,7 @@ if (process.argv[2] === '--spawn') {
 
 const SOCKET: string = process.argv[2] ?? '';
 const HELPER_FOLDER = dirname(SOCKET);
+const CONFIG_DIR = configDir();
 // The TMPDIR sandbox-runtime gives commands, which it leaves to its caller to create, as Claude
 // Code does for its own sandbox. Outside /private/tmp/claude-<uid>, whose sessions' tasks folders
 // are closed, so a temporary folder named tasks is not.
@@ -103,7 +109,7 @@ function readSettingsLayer(file: string): SandboxSettings | null {
 // The excludedCommands of the policy, the user's settings and the project's, each file read once
 // even when a subproject reaches it through a link.
 function exclusions(policy: SandboxSettings, cwd: string, git: GitRepository | null): string[] {
-  const files = [userSettingsFile(), ...projectSettingsFiles(cwd, git)].flatMap(f => {
+  const files = [userSettingsFile(CONFIG_DIR), ...projectSettingsFiles(cwd, git)].flatMap(f => {
     try {
       return [realpathSync(f)];
     } catch {
@@ -116,7 +122,7 @@ function exclusions(policy: SandboxSettings, cwd: string, git: GitRepository | n
 // sandbox-runtime is set up once from a configuration for a folder no one can write, since every
 // filesystem field a call leaves unset falls back to it. Each call sets its own filesystem fields.
 function sessionConfig(policy: SandboxSettings) {
-  return buildConfig(policy, { cwd: '/var/empty', home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect: protectedPaths() }).config;
+  return buildConfig(policy, { cwd: '/var/empty', home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect: protectedPaths(), configDir: CONFIG_DIR }).config;
 }
 
 // What the helper set sandbox-runtime up with apart from the filesystem, which each call sets
@@ -150,6 +156,7 @@ function codeStamp(): string {
 interface CheckRequest {
   cwd: string;
   shell: string;
+  configDir?: string | null;
   // command is the call's command as the hook got it, and null from a guard from before passes.
   call?: { sessionId: string; toolUseId: string; command: string | null; unsandboxed: boolean };
 }
@@ -162,7 +169,7 @@ function parseCheck(body: string): CheckRequest {
     typeof sessionId === 'string' && typeof toolUseId === 'string'
       ? { sessionId, toolUseId, command: typeof command === 'string' ? command : null, unsandboxed: r.unsandboxed === true }
       : undefined;
-  return { cwd: r.cwd, shell: r.shell, call };
+  return { cwd: r.cwd, shell: r.shell, configDir: typeof r.configDir === 'string' ? r.configDir : null, call };
 }
 
 // The tool calls the guard let through, by tool_use_id, and when each session's last /wrap came. A
@@ -200,7 +207,7 @@ function parseRequest(body: string): WrapRequest {
   }
   if (r.commandText !== null && typeof r.commandText !== 'string') throw new Error('commandText must be a string or null');
   const sessionId = typeof r.sessionId === 'string' && r.sessionId !== '' ? r.sessionId : null;
-  return { command: r.command, cwd: r.cwd, shell: r.shell, commandText: r.commandText, sessionId };
+  return { command: r.command, cwd: r.cwd, shell: r.shell, commandText: r.commandText, sessionId, configDir: typeof r.configDir === 'string' ? r.configDir : null };
 }
 
 // sandbox-runtime reads the working directory when it writes a profile, so sandboxed calls are
@@ -220,7 +227,7 @@ let STARTUP_PROBLEM: { message: string; fromPolicy: boolean; at: number } | null
 
 // A dry run of /wrap, which fails whenever a real call in that cwd would be refused.
 async function check(req: CheckRequest): Promise<string[]> {
-  const reply = await wrap({ command: 'true', cwd: req.cwd, shell: req.shell, commandText: null }, { dryRun: true });
+  const reply = await wrap({ command: 'true', cwd: req.cwd, shell: req.shell, commandText: null, configDir: req.configDir ?? null }, { dryRun: true });
   if (reply[0] !== 'sandboxed' && reply[0] !== 'unsandboxed') return reply;
   if (req.call) {
     register(req.call);
@@ -241,10 +248,14 @@ async function wrap(req: WrapRequest, { dryRun = false } = {}): Promise<string[]
       if (Date.now() - STARTUP_PROBLEM.at > 10_000) return ['restart'];
       return ['refused', `the sandbox could not be set up: ${STARTUP_PROBLEM.message}`];
     }
-    readPolicy();
+    readPolicy(CONFIG_DIR);
     return ['restart'];
   }
-  const policy = readPolicy();
+  // A call from another configuration folder would get this folder's settings.
+  if (req.configDir && configDirOf(req.configDir, HOME) !== CONFIG_DIR) {
+    return ['refused', `this sandbox helper serves the Claude Code configuration folder ${CONFIG_DIR}, and the call came from ${req.configDir}`];
+  }
+  const policy = readPolicy(CONFIG_DIR);
   if (sessionKey(policy) !== SESSION) return ['restart'];
   const unsafe = socketProblem(SOCKET, sessionConfig(policy), HOME, real);
   if (unsafe) return ['refused', `the sandbox helper's socket is not private: ${unsafe}`];
@@ -263,7 +274,7 @@ async function wrap(req: WrapRequest, { dryRun = false } = {}): Promise<string[]
   return oneAtATime(async () => {
     process.chdir(req.cwd);
     const protect = protectedPaths();
-    const { config, openRoots, policyWriteDenies, closedPorts } = buildConfig(policy, { cwd: req.cwd, home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect, real });
+    const { config, openRoots, policyWriteDenies, closedPorts } = buildConfig(policy, { cwd: req.cwd, home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect, configDir: CONFIG_DIR, real });
     const { argv } = await SandboxManager.wrapWithSandboxArgv(req.command, req.shell, { filesystem: config.filesystem });
     const last = argv.length - 1;
     // sandbox-runtime names paths with links resolved, /private/var for /var among them.
@@ -325,7 +336,7 @@ try {
 STAMP = codeStamp();
 let startupPolicy: SandboxSettings | null = null;
 try {
-  startupPolicy = readPolicy();
+  startupPolicy = readPolicy(CONFIG_DIR);
   mkdirSync(TMP_DIR, { recursive: true, mode: 0o700 });
   const tmp = lstatSync(TMP_DIR);
   if (!tmp.isDirectory() || tmp.uid !== process.getuid?.()) throw new Error(`${TMP_DIR} is not a folder of the user's own`);

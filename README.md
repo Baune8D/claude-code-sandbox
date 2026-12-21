@@ -83,8 +83,10 @@ them. The helper exits, and the next call starts a new one, in four cases:
 
 The rest of the policy is read again on every call.
 
-The socket is `~/.cache/claude-sandbox/daemon.sock`, created 0600 in a folder created 0700. The
-prefix refuses a folder that is a link or is not yours. Every profile denies sandboxed commands
+Each Claude Code configuration folder gets a helper of its own, see
+[Several accounts](#several-accounts). The socket is `~/.cache/claude-sandbox/<checksum>.sock`, named
+after the folder, created 0600 in a folder created 0700. The prefix refuses a folder that is a link
+or is not yours. Every profile denies sandboxed commands
 writes to that folder, and the helper refuses every call when an `allowUnixSockets` entry would let
 a command connect to its socket. A command that could plant or reach the socket would decide what
 runs outside the sandbox. When no helper can be reached, the prefix runs nothing and exits 126.
@@ -217,6 +219,34 @@ hold either way: Claude Code checks deny and ask rules from every settings file 
 rule.
 
 To switch it off, remove the merged keys.
+
+### Several accounts
+
+A session runs under the Claude Code configuration folder `CLAUDE_CONFIG_DIR` names, or
+`~/.claude`. Tools such as claude-code-accounts set it, so that each folder is one account. The
+sandbox follows the folder of each session:
+
+- **Settings:** the folder's `settings.json` is the developer settings that add to the policy, and
+  a relative path in it starts from the folder.
+- **Claude Code's own files:**
+  - the folder is opened for reading, the shell snapshots Claude Code sources before every Bash
+    call among it;
+  - its `.claude.json`, which holds the account's login, and its `backups` are closed as
+    credential files;
+  - its `settings.json`, `remote-settings.json`, `.claude.json` and `plugins` are closed to writes;
+  - its `jobs` is open for writing.
+
+  The policy's own `~/.claude` entries stay, for the folders an account links into `~/.claude`.
+- **The file check:** Claude's tools may write the folder's plans, memory, `CLAUDE.md`, skills,
+  agents and commands.
+- **The helper:** each folder has a helper of its own, on a socket named after the folder. Two
+  accounts' sessions neither share settings nor restart each other's proxy, and a helper refuses a
+  call from another folder.
+
+The sandbox takes no settings from a configuration folder that the policy lets sandboxed commands
+write, such as one inside a checkout. A command could have written that folder's `settings.json`,
+and its `excludedCommands` would decide what runs outside the sandbox. Such a session's Bash calls
+and file tools are refused, with the reason.
 
 ## The policy
 
@@ -528,9 +558,6 @@ changes to the Claude Code behaviour short of a real session.
 
 Not supported:
 
-- **`CLAUDE_CONFIG_DIR`.** The policy, the file check and the helper name `~/.claude`, and one
-  helper serves every session of the user, so a session on another config folder gets
-  `~/.claude`'s settings and paths. Its plans and memory are refused by the file check.
 - **Intel Macs and other systems.** Seatbelt is macOS's, and the installer pins Node for Apple
   Silicon.
 - **Claude Code's own sandbox inside this one.** macOS refuses to nest Seatbelt, which is why the

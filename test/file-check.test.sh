@@ -49,7 +49,8 @@ policy() {
 }
 policy '["~/Code", "~/.npm"]' > "$POLICY"
 policy '["~"]' > "$HOME_POLICY"
-unset CC_SANDBOX_DAEMON
+# A session of another account sets CLAUDE_CONFIG_DIR for everything it starts; the cases name their own.
+unset CC_SANDBOX_DAEMON CLAUDE_CONFIG_DIR
 
 # exactly <name> <expected> <actual>
 exactly() {
@@ -213,6 +214,21 @@ else
 fi
 exits "and so is a write" 2 "$(file_check "$(input Write "$APP/up/notes.md")")"
 check "a deny holds for a file that does not exist yet, whatever its letter case" "closed to sandboxed commands by ~/.npm/never" "$(file_check "$(input Write "$FAKE_HOME/.npm/NEVER")")"
+
+# Under another Claude Code configuration folder, Claude Code's own folders are that folder's, and its
+# own files are closed as ~/.claude's are. The folder lies outside what the policy lets commands write.
+CONFIG="$FAKE_HOME/.claude-other"
+mkdir -p "$CONFIG/plans"
+in_config() { CLAUDE_CONFIG_DIR="$CONFIG" file_check "$1"; }
+exactly "under CLAUDE_CONFIG_DIR, a plan in that folder passes" "exit 0" "$(in_config "$(input Write "$CONFIG/plans/plan.md")")"
+exits "while one in ~/.claude, another account's, is refused" 2 "$(in_config "$(input Write "$FAKE_HOME/.claude/plans/plan.md")")"
+exactly "the folder can be read, though the policy closes the home folder" "exit 0" "$(in_config "$(input Read "$CONFIG/history.jsonl")")"
+exits "but not its login file" 2 "$(in_config "$(input Read "$CONFIG/.claude.json")")"
+exits "nor its backups" 2 "$(in_config "$(input Read "$CONFIG/backups/x.json")")"
+exits "and its settings cannot be written" 2 "$(in_config "$(input Write "$CONFIG/settings.json")")"
+out=$(CLAUDE_CONFIG_DIR="$APP/.claude-config" file_check "$(input Read "$APP/a")")
+check "a configuration folder where commands may write is refused, since a command could have written its settings" "lies where sandboxed commands may write" "$out"
+exits "with exit 2" 2 "$out"
 
 out=$(file_check "$(input Write "")")
 check "a call without an absolute path is refused" "not a plain absolute path" "$out"

@@ -9,6 +9,8 @@
 # them can be checked against them.
 
 set -u
+# A session of another account sets CLAUDE_CONFIG_DIR for everything it starts; the cases name their own.
+unset CLAUDE_CONFIG_DIR
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PASS=0
@@ -29,7 +31,9 @@ check() {
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 ENV_FILE="$WORK/env"
-jq '.sandbox.filesystem.allowWrite = ["/tmp", "~/Code"] | .sandbox.filesystem.denyRead = ["/Users", "/Volumes"]' \
+# The policy opens only ~/Code and a folder of the suite's own for writing, so that a configuration
+# folder beside that folder counts as one commands cannot write, wherever TMPDIR is.
+jq --arg writable "$WORK/writable" '.sandbox.filesystem.allowWrite = ["~/Code", $writable] | .sandbox.filesystem.denyRead = ["/Users", "/Volumes"]' \
     "$ROOT/policy/settings.json" > "$WORK/policy.json"
 printf '{"sandbox": {"filesystem": {"allowWrite": ["~/work"]}}}\n' > "$WORK/user-settings.json"
 export CC_SANDBOX_POLICY="$WORK/policy.json" CC_SANDBOX_USER_SETTINGS="$WORK/user-settings.json"
@@ -61,7 +65,7 @@ check "it says to try a command in the sandbox first, whatever a tool's guide sa
 # shellcheck disable=SC2088  # the text the model reads, not a path to expand
 check "it says writing is open in ~/.claude/jobs" has "$WRITE_LINE" '~/.claude/jobs'
 # shellcheck disable=SC2088  # the text the model reads, not a path to expand
-check "and in what the policy's allowWrite opens, then what the developer's settings add" has "$WRITE_LINE" 'Writing is open in /tmp, ~/Code, ~/work,'
+check "and in what the policy's allowWrite opens, then what the developer's settings add" has "$WRITE_LINE" "Writing is open in ~/Code, $WORK/writable, ~/work,"
 check "it says reading is closed where the policy's denyRead closes it" has "$CONTEXT" 'Reading is closed under /Users, /Volumes,'
 check "it no longer says the folder a command runs in is writable" lacks "$WRITE_LINE" "the checkout the command runs in"
 
@@ -94,8 +98,22 @@ check "it says a cd in the same command does not help" has "$WORKTREE_LINE" 'a `
 
 # Where the policy is, so that a question about it is answered from it.
 check "it names the policy the helper reads" has "$CONTEXT" "The sandbox's policy is $WORK/policy.json"
+check "and where the developer's own additions go" has "$CONTEXT" "the developer's own additions in $WORK/user-settings.json"
+
+# Under another Claude Code configuration folder, the developer's settings and the jobs folder are
+# that folder's. The folder lies outside what the suite's policy lets commands write.
+mkdir -p "$WORK/config"
+printf '{"sandbox": {"filesystem": {"allowWrite": ["~/from-config"]}}}\n' > "$WORK/config/settings.json"
+IN_CONFIG=$(env -u CC_SANDBOX_USER_SETTINGS CLAUDE_CONFIG_DIR="$WORK/config/" CLAUDE_ENV_FILE="$WORK/config-env" bash "$ROOT/hooks/session-context.sh" | jq -r .hookSpecificOutput.additionalContext)
+check "under CLAUDE_CONFIG_DIR, it names that folder's settings as where the additions go" has "$IN_CONFIG" "the developer's own additions in $WORK/config/settings.json."
 # shellcheck disable=SC2088  # the text the model reads, not a path to expand
-check "and where the developer's own additions go" has "$CONTEXT" "the developer's own additions in ~/.claude/settings.json"
+check "and lists what they add" has "$IN_CONFIG" "~/from-config,"
+check "and names that folder's jobs folder as writable" has "$IN_CONFIG" "and in \$TMPDIR and $WORK/config/jobs, wherever"
+# A configuration folder where commands may write is one whose settings a command could have written.
+mkdir -p "$WORK/writable/config"
+IN_WRITABLE=$(env -u CC_SANDBOX_USER_SETTINGS CLAUDE_CONFIG_DIR="$WORK/writable/config" CLAUDE_ENV_FILE="$WORK/writable-env" bash "$ROOT/hooks/session-context.sh" | jq -r .hookSpecificOutput.additionalContext)
+check "a configuration folder where commands may write is not described from" lacks "$IN_WRITABLE" "The sandbox's policy is"
+check "and its settings add nothing to the text" has "$IN_WRITABLE" "Writing is open in the paths the policy's allowWrite lists,"
 
 # A policy that cannot be read leaves the text naming the lists rather than their entries.
 printf 'not json\n' > "$WORK/broken.json"

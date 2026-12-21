@@ -10,6 +10,8 @@
 # own and never touches the developer's helper.
 
 set -u
+# A session of another account sets CLAUDE_CONFIG_DIR for everything it starts; the cases name their own.
+unset CLAUDE_CONFIG_DIR
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PASS=0
@@ -19,7 +21,7 @@ FAKE_HOME="$WORK/home"
 DEST="$WORK/opt/sandbox"
 REAL_HOME="$HOME"
 cleanup() {
-    [[ -f $FAKE_HOME/.cache/claude-sandbox/daemon.sock.pid ]] && kill "$(cat "$FAKE_HOME/.cache/claude-sandbox/daemon.sock.pid")" 2>/dev/null
+    for pid in "$FAKE_HOME"/.cache/claude-sandbox/*.sock.pid; do [[ -f $pid ]] && kill "$(cat "$pid")" 2>/dev/null; done
     rm -rf "$WORK"
     rm -f "$REAL_HOME/zz-cc-sandbox-install-probe-$$"
 }
@@ -64,7 +66,11 @@ bash_call() {
     printf -v q '%q' "$1"
     (cd "$WORK/repo" && env -u CLAUDE_PROJECT_DIR HOME="$FAKE_HOME" "$DEST/bin/claude-sandbox-prefix" "eval $q < /dev/null && pwd -P >| $WORK/cwd" 2>&1)
 }
-helper_pid() { cat "$FAKE_HOME/.cache/claude-sandbox/daemon.sock.pid" 2>/dev/null; }
+# socket_of <config dir> — the installed prefix's socket for that configuration folder, under the
+# suite's home folder.
+socket_of() { HOME="$FAKE_HOME" bash -c '. "$1"; helper_socket "$2"' _ "$ROOT/lib/helper-client.sh" "$1"; }
+SOCKET=$(socket_of "$FAKE_HOME/.claude")
+helper_pid() { cat "$SOCKET.pid" 2>/dev/null; }
 
 out=$(install "$ROOT")
 check "install.sh installs from a local source under a terminal's PATH" "exit 0" "$out"
@@ -84,6 +90,22 @@ check "on a helper run by the installed Node" "$DEST/node/bin/node" "$(ps -o com
 check "an installed copy ignores the variables that move the socket, the helper and the policy" "still runs" \
     "$(CC_SANDBOX_SOCKET="$WORK/elsewhere.sock" CC_SANDBOX_DAEMON=/nonexistent CC_SANDBOX_POLICY=/nonexistent bash_call 'echo still runs')"
 check "and creates no socket where they point" "absent" "$([[ -e $WORK/elsewhere.sock ]] && echo present || echo absent)"
+
+# A session under another Claude Code configuration folder, as an account of claude-code-accounts
+# runs, reaches a helper of its own, on that folder's socket. The suite's home folder lies in the
+# per-user temporary folder, which the shipped policy lets commands write, and the sandbox takes no
+# settings from a configuration folder there, so a policy of the user's own closes it for this case.
+mkdir -p "$FAKE_HOME/.claude-other"
+check "a configuration folder where commands may write is refused" "lies where sandboxed commands may write" \
+    "$(CLAUDE_CONFIG_DIR="$FAKE_HOME/.claude-other" bash_call 'echo other account')"
+mkdir -p "$FAKE_HOME/.config/claude-code-sandbox"
+jq '.sandbox.filesystem.allowWrite -= ["/private/var/folders"]' "$DEST/policy/settings.json" > "$FAKE_HOME/.config/claude-code-sandbox/policy.json"
+check "a call under another configuration folder runs" "other account" "$(CLAUDE_CONFIG_DIR="$FAKE_HOME/.claude-other" bash_call 'echo other account')"
+other_pid=$(cat "$(socket_of "$FAKE_HOME/.claude-other").pid" 2>/dev/null)
+check "on a helper of its own" "own" "$([[ -n $other_pid && $other_pid != "$(helper_pid)" ]] && echo own || echo "shared: $other_pid")"
+check "which serves that folder, while the first one still serves ~/.claude" "both running" \
+    "$(kill -0 "$other_pid" 2>/dev/null && kill -0 "$(helper_pid)" 2>/dev/null && echo both running)"
+rm -r "$FAKE_HOME/.config/claude-code-sandbox"
 
 # guard <mode> — the installed guard as Claude Code runs it.
 guard() {

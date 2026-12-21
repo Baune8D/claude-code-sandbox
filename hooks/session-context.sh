@@ -25,7 +25,7 @@ on_path=false
 described=""
 # shellcheck source=SCRIPTDIR/../lib/helper-client.sh disable=SC1091  # the client is checked on its own
 if [[ -n $root ]] && . "$root/lib/helper-client.sh" 2> /dev/null; then
-    { read -r _; read -r _; read -r node; } < <(helper_locations "$bin")
+    { read -r _; read -r _; read -r node; read -r _; } < <(helper_locations "$bin")
     described=$("$node" --disable-warning=ExperimentalWarning "$root/lib/describe.ts" 2> /dev/null) || described=""
 fi
 # list <field> <fallback> — the policy's entries, separated by commas, or the fallback.
@@ -37,12 +37,15 @@ list() {
 closed=$(list denyRead "the folders the policy's denyRead lists")
 writable=$(list allowWrite "the paths the policy's allowWrite lists")
 policy=$(jq -r '.policy // empty' <<<"$described" 2> /dev/null)
+settings=$(jq -r '.settings // empty' <<<"$described" 2> /dev/null)
+jobs=$(jq -r '.jobs // empty' <<<"$described" 2> /dev/null)
+[[ -n $jobs ]] || jobs="the jobs folder of Claude Code's configuration folder"
 
 context=$(cat <<EOF
 Bash commands in this session run in claude-code-sandbox, a Seatbelt sandbox that takes the place of Claude Code's own: Claude Code's own sandbox is off.
 
 - Reading is closed under ${closed}, apart from what the sandbox's policy opens again: the folders code lives in, the tool caches and the configuration files tools need. Credentials such as ~/.aws, ~/.config/gcloud and ~/.kube stay closed.
-- Writing is open in ${writable}, all of .claude, .mcp.json and .git/hooks included, and in \$TMPDIR and ~/.claude/jobs, wherever the session started. What the sandbox's policy closes stays closed, such as ~/.gitconfig and ~/.ssh.
+- Writing is open in ${writable}, all of .claude, .mcp.json and .git/hooks included, and in \$TMPDIR and ${jobs}, wherever the session started. What the sandbox's policy closes stays closed, such as ~/.gitconfig and ~/.ssh.
 - Network goes through a proxy that reaches only the domains the sandbox's policy lists. Names resolve for any domain, through macOS' resolver rather than the proxy, but a direct connection reaches only localhost, so a client that ignores HTTPS_PROXY reaches nothing else.
 - A command that hits the sandbox fails with "Operation not permitted", or for the network with a refused connection or HTTP 403.
 - To open a folder in an app, use \`open -b <bundle id> <path>\`, such as \`open -b com.microsoft.VSCode <path>\` for VS Code. \`code <path>\` cannot reach a running VS Code from the sandbox: it exits 0 and opens nothing.
@@ -52,7 +55,7 @@ When a command fails because of the sandbox and the task needs it, run it again 
 EOF
 )
 if [[ -n $policy ]]; then
-    context+=$'\n\n'"The sandbox's policy is ${policy}, with the developer's own additions in ~/.claude/settings.json. When the developer asks why something is closed, read it there rather than guess, and suggest the entry that would open it in ~/.claude/settings.json, which only the developer can change."
+    context+=$'\n\n'"The sandbox's policy is ${policy}, with the developer's own additions in ${settings}. When the developer asks why something is closed, read it there rather than guess, and suggest the entry that would open it in ${settings}, which only the developer can change."
 fi
 
 # The developer's own `!` commands carry no flag, so they leave the sandbox only through

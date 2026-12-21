@@ -23,7 +23,7 @@ trap refuse_crash EXIT
 here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source=SCRIPTDIR/../lib/helper-client.sh disable=SC1091  # the client is checked on its own
 . "$here/../lib/helper-client.sh"
-{ read -r socket; read -r _; read -r node; } < <(helper_locations "$here")
+{ read -r socket; read -r _; read -r node; read -r _; } < <(helper_locations "$here")
 # Node keeps the stripped and compiled code in the helper's folder, which neither sandboxed commands
 # nor Claude's tools can write, so that a call takes about half the time. A folder that cannot be
 # used leaves the check uncached, not broken.

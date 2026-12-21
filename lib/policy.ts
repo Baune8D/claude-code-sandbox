@@ -138,9 +138,10 @@ const FILESYSTEM_LISTS = ['allowRead', 'allowWrite', 'denyRead', 'denyWrite'] as
 const NETWORK_LISTS = ['allowedDomains', 'deniedDomains', 'allowUnixSockets', 'allowMachLookup'] as const;
 
 // A path of a filesystem list as Claude Code reads one in user settings: / or // from the root, ~/
-// from the home folder, anything else from ~/.claude, and a trailing / dropped.
-function userPath(entry: string, home: string): string {
-  const path = entry.startsWith('/') || entry === '~' || entry.startsWith('~/') ? entry.replace(/^\/\//, '/') : resolve(home, '.claude', entry);
+// from the home folder, anything else from the Claude Code configuration folder, and a trailing /
+// dropped.
+function userPath(entry: string, home: string, configDir: string): string {
+  const path = entry.startsWith('/') || entry === '~' || entry.startsWith('~/') ? entry.replace(/^\/\//, '/') : resolve(configDir, entry);
   return path.replace(/(.)\/+$/, '$1');
 }
 
@@ -157,7 +158,7 @@ function opensEverything(entry: string, home: string, isPath: boolean): boolean 
 // its settings layers. An entry that opens everything is left out; everything else is the
 // developer's to answer for, as it is in Claude Code's sandbox. A file that is not settings, or has
 // one of these lists in another shape, adds nothing.
-export function withDeveloperSettings(policy: SandboxSettings, developer: unknown, home: string): SandboxSettings {
+export function withDeveloperSettings(policy: SandboxSettings, developer: unknown, home: string, configDir = join(home, '.claude')): SandboxSettings {
   const sandbox = isObject(developer) ? developer.sandbox : undefined;
   if (!isObject(sandbox)) return policy;
   const { filesystem = {}, network = {} } = sandbox;
@@ -173,7 +174,7 @@ export function withDeveloperSettings(policy: SandboxSettings, developer: unknow
     const allow = key.startsWith('allow');
     const entries = ((filesystem[key] ?? []) as string[])
       .filter(entry => !allow || entry !== '*')
-      .map(entry => userPath(entry, home))
+      .map(entry => userPath(entry, home, configDir))
       .filter(entry => !allow || !opensEverything(entry, home, true));
     if (entries.length > 0) fs[key] = [...(fs[key] ?? []), ...entries];
   }
@@ -199,8 +200,9 @@ export function socketProblem(socket: string, config: SandboxRuntimeConfig, home
   return connectable ? `${path} is under ${connectable}, whose sockets sandboxed commands may use` : null;
 }
 
-// A command reads what allowRead opens and writes what allowWrite opens, with ~/.claude/jobs and
-// tmpDir, the TMPDIR sandbox-runtime gives commands: the folder a call starts in opens nothing of
+// A command reads what allowRead opens and writes what allowWrite opens, with the jobs folder of
+// configDir, the session's Claude Code configuration folder, and tmpDir, the TMPDIR
+// sandbox-runtime gives commands: the folder a call starts in opens nothing of
 // its own. sandbox-runtime closes some paths of its own below that folder, and extraRules opens
 // them again there when allowWrite opens the folder; its rules allow writes, so they are left out
 // for a folder that cannot be written. `real` resolves links, as /tmp to /private/tmp, for that
@@ -209,6 +211,7 @@ export function socketProblem(socket: string, config: SandboxRuntimeConfig, home
 // what runs outside the sandbox. Nor can the paths in protect, the installed copy and the user's
 // policy folder, whose code and policy decide what the sandbox allows; they can be read, so that
 // nosandbox runs, as a refusal, where it is not a call's first word, and Claude can read the policy.
+// configDir is opened for reading and its own files closed, see claudeCodeFiles.
 export function buildConfig(
   policy: SandboxSettings,
   {
@@ -217,8 +220,9 @@ export function buildConfig(
     helperFolder,
     tmpDir,
     protect = [],
+    configDir = join(home, '.claude'),
     real = (p: string) => p,
-  }: { cwd: string; home: string; helperFolder?: string; tmpDir?: string; protect?: readonly string[]; real?: (p: string) => string },
+  }: { cwd: string; home: string; helperFolder?: string; tmpDir?: string; protect?: readonly string[]; configDir?: string; real?: (p: string) => string },
 ): BuiltConfig {
   const sb = policy.sandbox ?? {};
   const fs = sb.filesystem ?? {};
@@ -226,7 +230,8 @@ export function buildConfig(
   const deny = policy.permissions?.deny ?? [];
   const closedPorts = net.deniedLocalPorts ?? [];
 
-  const helperWrites = [join(home, '.claude', 'jobs'), ...(tmpDir ? [tmpDir] : [])];
+  const claude = claudeCodeFiles(configDir);
+  const helperWrites = [...claude.write, ...(tmpDir ? [tmpDir] : [])];
   const writeRoots = [...(fs.allowWrite ?? []).filter(p => !/[*?[]/.test(p)).map(p => expandHome(p, home)), ...helperWrites];
   const under = (p: string, root: string) => root === '/' || p === root || p.startsWith(`${root}/`);
   const writable = (p: string) => writeRoots.some(root => under(p, root) || under(real(p), real(root)));
@@ -249,11 +254,12 @@ export function buildConfig(
       // upstream and remotes. It is read from the configuration sandbox-runtime is set up with.
       allowGitConfig: true,
       denyRead: [...(fs.denyRead ?? []), ...ruleTargets(deny, 'Read')],
-      allowRead: [...(fs.allowRead ?? []), ...protect.map(literal)],
+      allowRead: [...(fs.allowRead ?? []), ...claude.read.map(literal), ...protect.map(literal)],
       allowWrite: [...(fs.allowWrite ?? []), ...helperWrites.map(literal)],
       denyWrite: [
         ...(fs.denyWrite ?? []),
         ...ruleTargets(deny, 'Edit'),
+        ...claude.denyWrite.map(literal),
         ...(helperFolder ? [literal(helperFolder)] : []),
         ...protect.map(literal),
       ],
@@ -265,12 +271,49 @@ export function buildConfig(
   // from the helper's own environment, which every session shares and which is not the call's, so
   // a call the helper had no value for would see its real one. It denies a masked file on macOS
   // only when the file exists as the call is wrapped, so one created later would be readable.
-  if (sb.credentials) {
-    const deny = <T extends { mode: string }>(entries: T[]) => entries.map(e => (e.mode === 'mask' ? { ...e, mode: 'deny' as const } : e));
-    const { envVars, files, ...rest } = sb.credentials;
-    config.credentials = { ...rest, ...(envVars ? { envVars: deny(envVars) } : {}), ...(files ? { files: deny(files) } : {}) };
-  }
+  const asDeny = <T extends { mode: string }>(entries: T[]) => entries.map(e => (e.mode === 'mask' ? { ...e, mode: 'deny' as const } : e));
+  const { envVars, files, ...rest } = sb.credentials ?? {};
+  const claudeFiles = claude.denyRead.map(path => ({ mode: 'deny' as const, path }));
+  config.credentials = { ...rest, ...(envVars ? { envVars: asDeny(envVars) } : {}), files: [...asDeny(files ?? []), ...claudeFiles] };
   return { config, openRoots: writable(cwd) ? [cwd] : [], policyWriteDenies, closedPorts };
+}
+
+// What the sandbox opens and closes of a Claude Code configuration folder, ~/.claude unless
+// CLAUDE_CONFIG_DIR names another, as Claude Code's own sandbox does of its own: the folder is read,
+// the shell snapshots Claude Code sources before every Bash call among it; its login file and
+// backups are closed to reads, as credential files, so that no allowRead opens them; its settings,
+// remote settings, login file and plugins are closed to writes; and its jobs folder, where Claude
+// Code restarts a background session from, is opened for writing. The policy's own ~/.claude
+// entries stay, for folders that another configuration folder links into ~/.claude.
+export function claudeCodeFiles(configDir: string): { read: string[]; denyRead: string[]; denyWrite: string[]; write: string[] } {
+  const at = (name: string) => join(configDir, name);
+  return {
+    read: [configDir],
+    denyRead: [at('.claude.json'), at('backups')],
+    denyWrite: [at('settings.json'), at('remote-settings.json'), at('.claude.json'), at('plugins')],
+    write: [at('jobs')],
+  };
+}
+
+// The Claude Code configuration folder a session runs under: CLAUDE_CONFIG_DIR, as Claude Code
+// reads it, without a trailing /, or ~/.claude when it is unset or empty.
+export function configDirOf(value: string | undefined, home: string): string {
+  return value ? value.replace(/(.)\/+$/, '$1') : join(home, '.claude');
+}
+
+// Why the sandbox must not take its settings from this configuration folder, or null. The folder's
+// settings.json adds to the policy, excludedCommands included, so a folder whose settings.json a
+// sandboxed command could have written would let a command decide what runs outside the sandbox.
+// So the folder must be absolute, and its settings.json closed to commands by the policy alone:
+// policy is the policy without the developer's settings, which the folder itself would supply.
+export function configDirProblem(policy: SandboxSettings, configDir: string, check: FileCheck): string | null {
+  if (!configDir.startsWith('/')) return `CLAUDE_CONFIG_DIR is ${configDir}, which is not an absolute path`;
+  const built = buildConfig(policy, { cwd: '/var/empty', home: check.home, configDir: join(check.home, '.claude') });
+  const settings = join(configDir, 'settings.json');
+  if (writeRefusal(built, settings, check) === null) {
+    return `the Claude Code configuration folder ${configDir} lies where sandboxed commands may write, so its settings.json could have been written by one`;
+  }
+  return null;
 }
 
 type PathEntry = string | { path: string };

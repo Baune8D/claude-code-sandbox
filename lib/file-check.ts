@@ -14,10 +14,12 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { message, protectedPaths, readPolicy, resolvedDenyWithCase, resolvedTargetWithCase, resolvedWithCase } from './host.ts';
+import { configDir, message, protectedPaths, readPolicy, resolvedDenyWithCase, resolvedTargetWithCase, resolvedWithCase } from './host.ts';
 import { buildConfig, readRefusal, searchRefusal, writeRefusal } from './policy.ts';
 
 const HOME = homedir();
+// The session's Claude Code configuration folder, which the hook gets in its environment.
+const CONFIG_DIR = configDir();
 
 function refuse(reason: string, instead: string): never {
   process.stderr.write(`${reason}. ${instead}\n`);
@@ -30,12 +32,12 @@ function refuse(reason: string, instead: string): never {
 // which they edit with Claude: the user CLAUDE.md, skills, agents and commands. Claude Code's
 // settings and plugins are not among them, and the policy's denyWrite closes them anyway.
 const OWN_FOLDERS = [
-  join(HOME, '.claude', 'plans'),
-  join(HOME, '.claude', 'projects', '*', 'memory'),
-  join(HOME, '.claude', 'CLAUDE.md'),
-  join(HOME, '.claude', 'skills'),
-  join(HOME, '.claude', 'agents'),
-  join(HOME, '.claude', 'commands'),
+  join(CONFIG_DIR, 'plans'),
+  join(CONFIG_DIR, 'projects', '*', 'memory'),
+  join(CONFIG_DIR, 'CLAUDE.md'),
+  join(CONFIG_DIR, 'skills'),
+  join(CONFIG_DIR, 'agents'),
+  join(CONFIG_DIR, 'commands'),
 ];
 
 // The tools the check is for, whether each reads, searches or writes, and the field that names its
@@ -69,7 +71,7 @@ try {
   if (typeof path !== 'string') refuse('The sandbox could not check this call: it names no file or folder', unchecked);
   // What a command may reach does not depend on the folder it starts in, so the configuration is
   // built for one no one can write, as the helper's is for the session.
-  const built = buildConfig(readPolicy(), { cwd: '/var/empty', home: HOME, helperFolder: process.argv[2], protect: protectedPaths() });
+  const built = buildConfig(readPolicy(CONFIG_DIR), { cwd: '/var/empty', home: HOME, helperFolder: process.argv[2], protect: protectedPaths(), configDir: CONFIG_DIR });
   // Entries and the path with their folders' own letter case. The path and a deny follow every
   // link in them, and an allow every link but one to a folder above it, which would widen it.
   const check = { home: HOME, resolve: resolvedWithCase, resolveDeny: resolvedDenyWithCase, resolveTarget: resolvedTargetWithCase };
