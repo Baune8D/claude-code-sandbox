@@ -1,6 +1,8 @@
 // node --test test/settings.test.ts
 
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import type { SandboxSettings } from '../lib/policy.ts';
 import { PRESET_NAMES } from '../lib/presets.ts';
@@ -224,4 +226,23 @@ describe('unconfiguredProblem', () => {
   it('accepts one that closes reads somewhere', () => {
     assert.equal(unconfiguredProblem({ sandbox: { filesystem: { denyRead: ['/Users'] } } }), null);
   });
+});
+
+describe('the examples', () => {
+  const examples = readdirSync(join(import.meta.dirname, '../examples')).filter(name => name.endsWith('.json'));
+
+  it('are there to check', () => {
+    assert.ok(examples.length >= 2, examples.join(', '));
+  });
+
+  for (const name of examples) {
+    const settings: unknown = JSON.parse(readFileSync(join(import.meta.dirname, '../examples', name), 'utf8'));
+    it(`${name} has a sandbox block the sandbox reads`, () => {
+      assert.equal(layerProblem(settings), null);
+    });
+    it(`${name} configures the sandbox alone, from a repository's settings`, () => {
+      const merged = mergeLayers([{ scope: 'project', source: name, settings }], bases);
+      assert.equal(unconfiguredProblem(merged), null);
+    });
+  }
 });

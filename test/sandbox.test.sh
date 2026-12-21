@@ -679,5 +679,41 @@ check "the next call reaches an allowed domain through a new helper" "200" \
     "$(stall_call "curl -s --max-time 10 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/")"
 check "which is not the one that stopped" "new" "$([[ $(cat "$stall_socket.pid" 2>/dev/null) != "$stalled" ]] && echo new || echo same)"
 
+# The minimal example as a repository's own settings, with nothing in the user's or the managed
+# layer: what the sandbox does for a project that configures it alone. A helper of its own, for a
+# project of its own that Claude Code's record trusts.
+SCOPED="$WORK/scoped-repo"
+git init -q "$SCOPED" && mkdir -p "$SCOPED/.claude" "$WORK/scoped-managed" "$WORK/scoped-outside" || exit 1
+cp "$ROOT/examples/scoped-repository.json" "$SCOPED/.claude/settings.json"
+jq -n --arg p "$(cd "$SCOPED" && pwd -P)" '{projects: {($p): {hasTrustDialogAccepted: true}}}' >"$WORK/scoped-claude.json"
+# scoped <command...> — runs the command with the scoped project's settings and helper.
+scoped() (
+    export CC_SANDBOX_PROJECT="$SCOPED" CC_SANDBOX_MANAGED_DIR="$WORK/scoped-managed" CC_SANDBOX_USER_SETTINGS="$WORK/scoped-none.json" \
+        CC_SANDBOX_CLAUDE_JSON="$WORK/scoped-claude.json" CC_SANDBOX_SOCKET="$WORK/scoped/daemon.sock" CC_SANDBOX_LOG="$WORK/other.log"
+    "$@"
+)
+# scoped_call <command> — a Bash-tool call from the scoped project, whose closing pwd goes where
+# its configuration lets commands write.
+scoped_call() {
+    local quoted
+    printf -v quoted '%q' "$1"
+    (cd "$SCOPED" && scoped env -u CLAUDE_PROJECT_DIR "$PREFIX" "eval $quoted < /dev/null && pwd -P >| /private/tmp/$PROBE-scoped-cwd" 2>&1)
+}
+check "a project whose own settings configure the sandbox runs its commands" "scoped ok" "$(scoped_call 'echo scoped ok')"
+check "in the sandbox" "closed" "$(scoped_call "cat $(printf %q "$HOME_PROBE/marker") >/dev/null 2>&1 && echo readable || echo closed")"
+check "and the file check agrees" "closed" "$(scoped read_by_check "$HOME_PROBE/marker")"
+check "while the file check lets the project be read" "readable" "$(scoped read_by_check "$SCOPED/.claude/settings.json")"
+check "its commands write in the project" "wrote" "$(scoped_call 'echo x > written && echo wrote')"
+check "and nowhere else the suite's folder holds" "refused" \
+    "$(scoped_call "echo x > $(printf %q "$WORK/scoped-outside/written") 2>/dev/null && echo wrote || echo refused")"
+check "nor its own settings" "refused" "$(scoped_call ': >> .claude/settings.json 2>/dev/null && echo wrote || echo refused')"
+check "git works there, with the git preset" "committed" \
+    "$(scoped_call 'git add written && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm x && git status --short && echo committed')"
+check "and its network reaches what the project allows" "200" \
+    "$(scoped_call "curl -s --max-time 10 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/")"
+check "and nothing else" "X-Proxy-Error: blocked-by-allowlist" \
+    "$(scoped_call "curl -s --max-time 10 -D - -o /dev/null http://example.com/")"
+rm -f "/private/tmp/$PROBE-scoped-cwd"
+
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
