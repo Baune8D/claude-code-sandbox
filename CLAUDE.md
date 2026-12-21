@@ -51,11 +51,15 @@ that work, the work wins, and the README says what was given up.
 
 Hold every change against these:
 
-- **The sandbox's own protections protect only the sandbox itself.** What it opens or closes of
-  its own keeps the agent from changing the sandbox: its installed copy, the helpers' sockets, the
-  files its configuration is read from, the files that switch it on or rank above them, and Claude
-  Code's record of trusted projects. Everything else is the developer's to configure, credentials
-  and Claude Code's own folders included: the sandbox does not assume what it is used for.
+- **The sandbox's own protections protect only the sandbox itself, and its own openings serve
+  only Claude Code's own features.** What it closes of its own keeps the agent from changing the
+  sandbox: its installed copy, the helpers' sockets, the files its configuration is read from, the
+  files that switch it on or rank above them, and Claude Code's record of trusted projects. What it
+  opens of its own is what Claude Code's features need to work whatever the configuration closes
+  (`claudeCodeNeeds()` in `lib/policy.ts`, `OWN_FOLDERS` in `lib/file-check.ts`, the scratchpad
+  and the call's cwd file), with the secrets in the configuration folder closed again, so that the
+  opening exposes no login. Everything else is the developer's to configure: the sandbox does not
+  assume what it is used for.
 - **The configuration means what it says.** The helper states the configuration's write denies
   again after sandbox-runtime's rules, which would let a file they name be created in an
   `allowWrite` root, and before the profiles, which have the last word but for the sandbox's own
@@ -103,7 +107,9 @@ Hold every change against these:
 - **The Claude Code configuration folder is the session's**, `CLAUDE_CONFIG_DIR` or `~/.claude`:
   its `settings.json` is the user layer and its `.claude.json` the trust record, and those, with
   `remote-settings.json` and `~/.claude.json`, are closed to writes (`configFolderFiles()` in
-  `lib/policy.ts`). Nothing else of the folder is opened or closed in code. The sandbox takes no
+  `lib/policy.ts`). Under another folder, what it links into `~/.claude` is read through the links
+  (`linkedIntoDefault()` in `lib/host.ts`), its `ide` link apart; the rest of `~/.claude` is the
+  configuration's. The sandbox takes no
   settings from a folder whose `settings.json` commands could write, judged with and without that
   file's own entries (`configDirProblem()`): `CLAUDE_CONFIG_DIR` comes from the environment, which
   a repository can reach.

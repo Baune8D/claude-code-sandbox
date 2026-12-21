@@ -36,10 +36,10 @@ import { type IncomingMessage, createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { COMMAND_TEXT_VAR, commandText } from './command-text.ts';
+import { COMMAND_TEXT_VAR, commandText, cwdFileOf } from './command-text.ts';
 import { answers, startDetached } from './daemon-process.ts';
 import { Passes, decide } from './decide.ts';
-import { type Effective, configDir, gitRepository, message, projectSettingsFiles, protectedPaths, readSettings, real, resolved } from './host.ts';
+import { type Effective, SCRATCH_FOLDER, configDir, gitRepository, linkedIntoDefault, message, projectSettingsFiles, protectedPaths, readSettings, real, resolved } from './host.ts';
 import { type GitRepository, type SandboxSettings, buildConfig, configDirOf, extraRules, injectRules, socketProblem } from './policy.ts';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -95,7 +95,7 @@ function log(entry: Record<string, unknown>): void {
 // sandbox-runtime is set up once from a configuration for a folder no one can write, since every
 // filesystem field a call leaves unset falls back to it. Each call sets its own filesystem fields.
 function sessionConfig(settings: SandboxSettings) {
-  return buildConfig(settings, { cwd: '/var/empty', home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect: protectedPaths(), configDir: CONFIG_DIR }).config;
+  return buildConfig(settings, { cwd: '/var/empty', home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect: protectedPaths(), configDir: CONFIG_DIR, scratch: SCRATCH_FOLDER, linked: linkedIntoDefault(CONFIG_DIR) }).config;
 }
 
 // What sandbox-runtime holds for the helper apart from the filesystem, which each call sets itself:
@@ -287,7 +287,7 @@ function sandboxed(req: WrapRequest, effective: Pick<Effective, 'settings' | 'pr
     process.chdir(req.cwd);
     const protect = protectedPaths();
     const closeWrites = [...new Set([...projectSettingsFiles(PROJECT), ...(git ? projectSettingsFiles(git.toplevel) : []), ...effective.profiles.map(p => p.path)])];
-    const built = buildConfig(effective.settings, { cwd: req.cwd, home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect, closeWrites, configDir: CONFIG_DIR, real });
+    const built = buildConfig(effective.settings, { cwd: req.cwd, home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect, closeWrites, configDir: CONFIG_DIR, scratch: SCRATCH_FOLDER, cwdFile: cwdFileOrNone(req.command), linked: linkedIntoDefault(CONFIG_DIR), real });
     const { argv } = await SandboxManager.wrapWithSandboxArgv(req.command, req.shell, { filesystem: built.config.filesystem });
     const last = argv.length - 1;
     // sandbox-runtime names paths with links resolved, /private/var for /var among them, so each
@@ -330,6 +330,13 @@ function sandboxed(req: WrapRequest, effective: Pick<Effective, 'settings' | 'pr
 
 // Why Seatbelt refuses the profile the configuration gives, or null: `true` run under it, in the
 // project's folder.
+// The file a call records its working directory in, as Seatbelt matches it: /tmp is /private/tmp,
+// and sandbox-runtime keeps a path that does not exist yet as it is given.
+function cwdFileOrNone(command: string): string | undefined {
+  const file = cwdFileOf(command);
+  return file === null ? undefined : resolved(file);
+}
+
 // The command the probe runs: /usr/bin/true is denied by the sentinel after every other rule, so
 // it runs only where a profile kept the rules after it from applying; and the helper's own pid file,
 // one of the sandbox's own files, opened for appending nothing, opens only where a profile got past

@@ -178,7 +178,7 @@ function status(folder: string): void {
   const line = (label: string, value: string) => console.log(`${`${label}:`.padEnd(19)}${value}`);
   const list = (label: string, values: readonly unknown[] | undefined) => line(label, values && values.length > 0 ? values.map(v => (typeof v === 'string' ? short(v) : JSON.stringify(v))).join(', ') : '(none)');
   line('project', short(project));
-  line('config folder', short(dir));
+  line('config folder', `${short(dir)} (read but for .claude.json, backups and ide; jobs written)`);
   line('trusted', trusted ? 'yes' : 'no, so the project\'s .claude settings do not count');
   line('switched on in', switchedOn.length > 0 ? switchedOn.map(short).join(', ') : '(none found; a --settings file or managed settings may still switch it on)');
   line('read from', effective.sources.length > 0 ? effective.sources.map(s => `${short(s.file)} (${s.scope})`).join(', ') : '(no settings)');

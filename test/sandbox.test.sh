@@ -47,9 +47,7 @@ jq '.sandbox.excludedCommands = ["ls *"]
     | .sandbox.network.deniedLocalPorts = [15001, 15002, 15003]
     | .sandbox.allowAppleEvents = true
     | .permissions.deny += ["Read(~/.claude/backups/**)"]
-    | .sandbox.filesystem.allowRead += ["~/.claude"]
     | .sandbox.seatbelt.profiles |= map(sub("^\\./seatbelt"; $seatbelt))
-    | .sandbox.credentials.files += [{mode: "deny", path: "~/.claude/backups"}]
     | .sandbox.filesystem.denyRead += ["~/.claude/seed-admin", "~/.claude/daemon", "~/.claude/file-history", "~/.claude/bridge-spawn",
         "~/.claude/ide", "/private/tmp/cc-daemon-*", "/private/tmp/claude-*/bash-edit-diff"]
     | .sandbox.filesystem.denyWrite += ["/private/tmp/cc-daemon-*", "/private/tmp/claude-*/bash-edit-diff",
@@ -365,16 +363,16 @@ main_git worktree add -q "$WORK/worktree" first
 check "git switches a worktree a call reaches from another checkout, with the worktree and its common git directory in allowWrite" "two" \
     "$(bash_call "cd $(printf %q "$WORK/worktree") && git switch -q second && cat f")"
 
-# The sandbox opens no folder of Claude Code's of its own: the configuration folder is read and
-# written as the configuration says, and the suite's opens ~/.claude for reading only, as a
-# developer's settings would.
+# What Claude Code's own features need of the configuration folder the sandbox opens itself, though
+# the suite's configuration closes /Users and opens none of ~/.claude: the folder read, but for its
+# secrets, and its jobs folder written.
 mkdir -p "$JOB_DIR/tmp" "$HOME/.claude/plans"
-check "a background session's jobs folder is closed where the configuration does not open it" "Operation not permitted" \
-    "$(bash_call "echo x > $JOB_DIR/tmp/a.txt")"
+check "a background session's tmp folder can be written" "wrote" "$(bash_call "echo x > $JOB_DIR/tmp/a.txt && echo wrote")"
+check "and the rest of ~/.claude/jobs" "wrote" "$(bash_call "echo x > $JOB_DIR/state.json && echo wrote")"
 # shellcheck disable=SC2088  # case names, not paths
 {
     check "~/.claude itself cannot be written" "Operation not permitted" "$(bash_call 'echo x > ~/.claude/zz-test.txt')"
-    check "while its plans are read, since the configuration opens the folder" "listed" "$(bash_call 'ls ~/.claude/plans >/dev/null 2>&1 && echo listed || echo blocked')"
+    check "while its plans are read" "listed" "$(bash_call 'ls ~/.claude/plans >/dev/null 2>&1 && echo listed || echo blocked')"
 }
 # The folder a call starts in opens nothing of its own: allowRead decides what it reads and
 # allowWrite what it writes. A repository the policy opens only for reading can be read from a
@@ -581,41 +579,59 @@ check "and the stopped session is refused from then on" "may have run outside th
 
 # Under another Claude Code configuration folder, as an account of claude-code-accounts runs: a helper
 # of its own, for that folder, which reads the folder's settings rather than the suite's developer
-# file. The folder is in the home folder, which the policy does not let commands write. Its settings
-# open it as a developer would, with paths that start at the folder: read, but for its login file and
-# backups, and its jobs folder written. A file of ~/.claude, the default folder, is closed there, as a
-# credential file, and what the folder links into it is opened by its target: Seatbelt matches the
-# path a link leads to, so opening the folder opens no link's target.
+# file. The folder is in the home folder, which the policy does not let commands write. The sandbox
+# opens that folder as it does ~/.claude for a session of its own, and what it links into ~/.claude,
+# which the configuration's /Users closes otherwise.
 CONFIG="$HOME/$PROBE-config"
 mkdir -p "$CONFIG/shell-snapshots" "$CONFIG/backups" && echo x > "$CONFIG/shell-snapshots/snapshot.sh" && echo x > "$CONFIG/.claude.json" &&
     echo x > "$CONFIG/backups/b.json" && mkdir -p "$HOME/$PROBE-cfgopened" && echo x > "$HOME/$PROBE-cfgopened/file" || exit 1
 mkdir -p "$HOME/.claude/$PROBE-shared" && echo x > "$HOME/.claude/$PROBE-shared/file" && echo x > "$HOME/.claude/$PROBE-private" &&
     ln -s "$HOME/.claude/$PROBE-shared" "$CONFIG/shared" || exit 1
-jq -n --arg opened "$HOME/$PROBE-cfgopened" --arg private "$HOME/.claude/$PROBE-private" --arg shared "$HOME/.claude/$PROBE-shared" \
-    '{sandbox: {filesystem: {allowRead: [".", $opened, $shared], allowWrite: ["./jobs"]},
-                credentials: {files: [{mode: "deny", path: "./.claude.json"}, {mode: "deny", path: "./backups"}, {mode: "deny", path: $private}]}}}' > "$CONFIG/settings.json"
+jq -n --arg opened "$HOME/$PROBE-cfgopened" '{sandbox: {filesystem: {allowRead: [$opened]}}}' > "$CONFIG/settings.json"
 # config_call <config dir> <socket group> <command> — a Bash-tool call of a session under that folder.
 config_call() {
     (unset CC_SANDBOX_USER_SETTINGS; CLAUDE_CONFIG_DIR="$1" CC_SANDBOX_SOCKET="$WORK/$2/daemon.sock" CC_SANDBOX_LOG="$WORK/other.log" bash_call "$3")
 }
-check "under CLAUDE_CONFIG_DIR, a command reads the folder its settings open as ., where Claude Code keeps the shell snapshots it sources" "readable" \
+check "under CLAUDE_CONFIG_DIR, a command reads that folder, where Claude Code keeps the shell snapshots it sources" "readable" \
     "$(config_call "$CONFIG" config "cat $(printf %q "$CONFIG/shell-snapshots/snapshot.sh") >/dev/null 2>&1 && echo readable || echo blocked")"
-check "but not the login file they close" "blocked" \
+check "but not its login file" "blocked" \
     "$(config_call "$CONFIG" config "cat $(printf %q "$CONFIG/.claude.json") >/dev/null 2>&1 && echo readable || echo blocked")"
 check "nor its backups" "blocked" \
     "$(config_call "$CONFIG" config "cat $(printf %q "$CONFIG/backups/b.json") >/dev/null 2>&1 && echo readable || echo blocked")"
 check "and cannot write its settings, which the sandbox closes of its own" "Operation not permitted" "$(config_call "$CONFIG" config "echo {} > $(printf %q "$CONFIG/settings.json")")"
 check "nor its record of trusted projects" "Operation not permitted" "$(config_call "$CONFIG" config ": >> $(printf %q "$CONFIG/.claude.json")")"
-check "while it writes the jobs folder its settings open" "wrote" \
+check "while it writes its jobs folder" "wrote" \
     "$(config_call "$CONFIG" config "mkdir -p $(printf %q "$CONFIG/jobs/x") && echo wrote")"
 check "the folder's settings add to the policy" "readable" \
     "$(config_call "$CONFIG" config "cat $(printf %q "$HOME/$PROBE-cfgopened/file") >/dev/null 2>&1 && echo readable || echo blocked")"
 check "and the suite's own developer file adds nothing there" "blocked" \
     "$(config_call "$CONFIG" config "cat $(printf %q "$HOME_PROBE/marker") >/dev/null 2>&1 && echo readable || echo blocked")"
-check "a file of the default folder its settings close stays closed" "blocked" \
+check "the rest of the default folder is closed there, by the configuration's /Users" "blocked" \
     "$(config_call "$CONFIG" config "cat $(printf %q "$HOME/.claude/$PROBE-private") >/dev/null 2>&1 && echo readable || echo blocked")"
-check "while what the folder links into the default one is read through the link, its target opened" "readable" \
+check "while what the folder links into it is read through the link" "readable" \
     "$(config_call "$CONFIG" config "cat $(printf %q "$CONFIG/shared/file") >/dev/null 2>&1 && echo readable || echo blocked")"
+# A Bash-tool call as Claude Code shapes it, under a configuration that closes /Users and opens only
+# the project, not /tmp: it sources the shell snapshot, which the `|| true` would hide if closed, runs
+# a skill of the configuration folder, writes the scratchpad, and ends by writing the file Claude
+# Code reads the call's working directory from. All of these work, and the call exits 0.
+mkdir -p "$WORK/project-only" "$CONFIG/skills/probe" "/private/tmp/claude-$(id -u)/s/$PROBE/scratchpad" || exit 1
+jq -n --arg repo "$(cd "$REPO" && pwd -P)" '{sandbox: {filesystem: {denyRead: ["/Users"], allowWrite: [$repo]}}}' >"$WORK/project-only/managed-settings.json"
+printf 'zz_snapshot_probe() { echo from-snapshot; }\n' >"$CONFIG/shell-snapshots/snapshot-bash-probe.sh"
+printf '#!/bin/sh\necho from-skill\n' >"$CONFIG/skills/probe/run.sh" && chmod +x "$CONFIG/skills/probe/run.sh"
+CWD_FILE="/tmp/claude-$(printf '%x' $$)-cwd"
+rm -f "$CWD_FILE"
+out=$(cd "$REPO" && unset CC_SANDBOX_USER_SETTINGS && CLAUDE_CONFIG_DIR="$CONFIG" CC_SANDBOX_MANAGED_DIR="$WORK/project-only" CC_SANDBOX_SOCKET="$WORK/real-shape/daemon.sock" CC_SANDBOX_LOG="$WORK/other.log" \
+    env -u CLAUDE_PROJECT_DIR "$PREFIX" "source $CONFIG/shell-snapshots/snapshot-bash-probe.sh 2>/dev/null || true && eval 'zz_snapshot_probe && $CONFIG/skills/probe/run.sh && echo x > /private/tmp/claude-$(id -u)/s/$PROBE/scratchpad/a.txt && echo scratch-written' < /dev/null && pwd -P >| $CWD_FILE" 2>&1; echo "exit $?")
+check "a call shaped as Claude Code shapes it gets the function its shell snapshot defines" "from-snapshot" "$out"
+check "runs a skill of the configuration folder" "from-skill" "$out"
+check "writes the scratchpad" "scratch-written" "$out"
+check "and exits 0, the file it records its working directory in written" "exit 0" "$out"
+check "with that directory in it" "$(cd "$REPO" && pwd -P)" "$(cat "$CWD_FILE" 2>/dev/null)"
+check "while another file of that shape is not opened to it" "Operation not permitted" \
+    "$(cd "$REPO" && unset CC_SANDBOX_USER_SETTINGS && CLAUDE_CONFIG_DIR="$CONFIG" CC_SANDBOX_MANAGED_DIR="$WORK/project-only" CC_SANDBOX_SOCKET="$WORK/real-shape/daemon.sock" CC_SANDBOX_LOG="$WORK/other.log" \
+        env -u CLAUDE_PROJECT_DIR "$PREFIX" "eval 'echo x > /tmp/claude-0-cwd' < /dev/null && pwd -P >| $CWD_FILE" 2>&1)"
+rm -rf "$CWD_FILE" "/private/tmp/claude-$(id -u)/s/$PROBE"
+
 check "a call from another configuration folder is refused by that folder's helper" "serves the Claude Code configuration folder $CONFIG" \
     "$(config_call "$HOME/.claude" config 'echo ran')"
 mkdir -p "$REPO/.claude-config"

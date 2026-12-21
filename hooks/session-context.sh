@@ -43,6 +43,8 @@ sources=$(list sources "")
 profiles=$(list profiles "none")
 project=$(value project)
 problem=$(value problem)
+config_dir=$(value configDir)
+[[ -n $config_dir ]] || config_dir="Claude Code's configuration folder"
 reading="Reading is closed under ${closed}, apart from what the configuration opens again. The credential files it names stay closed whatever else is opened."
 # A configuration that can be used and has no denyRead closes no folder to reads.
 [[ -n $described && -z $problem && -z $(list denyRead "") ]] && reading="Reading is open wherever this account can read, apart from the credential files the configuration names."
@@ -52,6 +54,7 @@ context=$(cat <<EOF
 Bash commands in this session run in claude-code-sandbox, a Seatbelt sandbox that takes the place of Claude Code's own: Claude Code's own sandbox is off.
 
 - ${reading}
+- Claude Code's own features work whatever the configuration closes: ${config_dir} stays readable, but for its login file, backups and IDE connection files, and its jobs folder, your scratchpad and the file a call records its working directory in stay writable. Claude's file tools may also write the plans, auto memory, CLAUDE.md, skills, agents and commands there.
 - Writing is open in ${writable}, and in \$TMPDIR, wherever the session started. What the configuration closes stays closed, and so do the project's .claude/settings.json and .claude/settings.local.json and the Seatbelt profiles the configuration names: a git checkout, pull or rebase that would change one leaves it as it was and reports it as modified, so tell the developer rather than commit it. Below the folder a command starts in, sandbox-runtime keeps .git/hooks, .git/config, .gitmodules, .claude/commands and agents, .mcp.json, .idea, .vscode and the shell startup files closed unless the configuration's Seatbelt profiles open them. Seatbelt profiles in effect: ${profiles}.
 - Network goes through a proxy that reaches only the domains the configuration lists. Names resolve for any domain, through macOS' resolver rather than the proxy, but a direct connection reaches only localhost, so a client that ignores HTTPS_PROXY reaches nothing else.
 - A command that hits the sandbox fails with "Operation not permitted", or for the network with a refused connection or HTTP 403.

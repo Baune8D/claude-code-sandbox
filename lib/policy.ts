@@ -130,7 +130,10 @@ export function socketProblem(socket: string, config: SandboxRuntimeConfig, home
 }
 
 // A command reads what allowRead opens and writes what allowWrite opens, with tmpDir, the TMPDIR
-// sandbox-runtime gives commands: the folder a call starts in opens nothing of its own. openRoots
+// sandbox-runtime gives commands, and what Claude Code's own features need: its configuration folder
+// read, but for its secrets (claudeCodeNeeds), and what the folder links into ~/.claude, linked, read
+// too; its jobs folder, scratch, the scratchpad folder, and cwdFile, the file the call writes its
+// working directory to, written. The folder a call starts in opens nothing of its own. openRoots
 // names that folder when allowWrite opens it, for the profiles' WRITABLE_CWD. `real` resolves links,
 // as /tmp to /private/tmp, for that decision; a pattern in allowWrite does not count for it. helperFolder, the helper's socket
 // folder, cannot be written whatever the configuration opens: a socket a command put there would
@@ -149,6 +152,9 @@ export function buildConfig(
     protect = [],
     closeWrites = [],
     configDir = join(home, '.claude'),
+    scratch,
+    cwdFile,
+    linked = [],
     real = (p: string) => p,
   }: {
     cwd: string;
@@ -158,6 +164,9 @@ export function buildConfig(
     protect?: readonly string[];
     closeWrites?: readonly string[];
     configDir?: string;
+    scratch?: string;
+    cwdFile?: string;
+    linked?: readonly string[];
     real?: (p: string) => string;
   },
 ): BuiltConfig {
@@ -168,7 +177,8 @@ export function buildConfig(
   const closedPorts = net.deniedLocalPorts ?? [];
 
   const configFiles = configFolderFiles(configDir, home);
-  const helperWrites = tmpDir ? [tmpDir] : [];
+  const claude = claudeCodeNeeds(configDir);
+  const helperWrites = [...(tmpDir ? [tmpDir] : []), ...claude.write, ...(scratch ? [scratch] : []), ...(cwdFile ? [cwdFile] : [])];
   const writeRoots = [...(fs.allowWrite ?? []).filter(p => !/[*?[]/.test(p)).map(p => expandHome(p, home)), ...helperWrites];
   const under = (p: string, root: string) => root === '/' || p === root || p.startsWith(`${root}/`);
   const writable = (p: string) => writeRoots.some(root => under(p, root) || under(real(p), real(root)));
@@ -188,8 +198,9 @@ export function buildConfig(
       allowMachLookup: net.allowMachLookup,
     },
     filesystem: {
-      denyRead: [...(fs.denyRead ?? []), ...ruleTargets(deny, 'Read')],
-      allowRead: [...(fs.allowRead ?? []), ...protect.map(literal)],
+      // A secret the configuration's allowRead names by its very path is the developer's to open.
+      denyRead: [...(fs.denyRead ?? []), ...ruleTargets(deny, 'Read'), ...claude.denyRead.filter(p => !(fs.allowRead ?? []).some(a => expandHome(a, home) === p)).map(literal)],
+      allowRead: [...(fs.allowRead ?? []), ...claude.read.map(literal), ...linked.map(literal), ...protect.map(literal)],
       allowWrite: [...(fs.allowWrite ?? []), ...helperWrites.map(literal)],
       denyWrite: [
         ...(fs.denyWrite ?? []),
@@ -211,6 +222,19 @@ export function buildConfig(
   const { envVars, files, ...rest } = sb.credentials ?? {};
   config.credentials = { ...rest, ...(envVars ? { envVars: asDeny(envVars) } : {}), files: asDeny(files ?? []) };
   return { config, writeDenies, protectedWrites, openRoots: writable(cwd) ? [cwd] : [], closedPorts };
+}
+
+// What Claude Code's own features need of its configuration folder, which the sandbox opens whatever
+// the configuration says, so that they work where it closes the home folder: the folder is read, the
+// shell snapshot Claude Code sources before every Bash call, the skills and plugins a command runs and
+// the output Claude is told to read among it; and its jobs folder, where Claude Code restarts a
+// background session from, is written. The folder's own secrets stay closed to reads, as denyRead
+// entries, which buildConfig leaves out where the configuration's allowRead names the very path: its
+// login file, its backups and the IDE connection files in ide, which hold the tokens of the IDEs'
+// servers.
+export function claudeCodeNeeds(configDir: string): { read: string[]; denyRead: string[]; write: string[] } {
+  const at = (name: string) => join(configDir, name);
+  return { read: [configDir], denyRead: [at('.claude.json'), at('backups'), at('ide')], write: [at('jobs')] };
 }
 
 // The files of a Claude Code configuration folder, ~/.claude unless CLAUDE_CONFIG_DIR names another,
@@ -346,16 +370,19 @@ function targetOf(path: string, check: FileCheck): { target: string } | { refusa
 }
 
 // Why Claude's file tools may not write path, or null. They may write what a sandboxed command may,
-// which built is the configuration for. sandbox-runtime's own protections below the folder a
+// which built is the configuration for, and Claude Code's own folders, ownFolders, which only its
+// tools write. A deny closes a path in either. sandbox-runtime's own protections below the folder a
 // call starts in, .gitconfig and the shell startup files, are not repeated: the package does not
 // export them.
-export function writeRefusal(built: BuiltConfig, path: string, check: FileCheck): string | null {
+export function writeRefusal(built: BuiltConfig, path: string, check: FileCheck & { ownFolders?: readonly string[] }): string | null {
   const of = targetOf(path, check);
   if ('refusal' in of) return of.refusal;
   const { allowWrite, denyWrite } = built.config.filesystem;
   const deny = denyWrite.find(entry => denies(entryForms(entry, check, true), of.target));
   if (deny !== undefined) return `${path} is closed to sandboxed commands by ${entryForms(deny, check, true).name}`;
-  if (!allowWrite.some(entry => opens(entryForms(entry, check), of.target))) {
+  const opened =
+    allowWrite.some(entry => opens(entryForms(entry, check), of.target)) || (check.ownFolders ?? []).some(entry => opens(entryForms(entry, check), of.target, true));
+  if (!opened) {
     return `${path} is outside what sandboxed commands may write`;
   }
   return null;

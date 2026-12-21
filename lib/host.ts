@@ -235,6 +235,44 @@ function realWithCase(p: string): string {
   }
 }
 
+// What a configuration folder other than ~/.claude links into ~/.claude: the real paths that the links
+// directly in the folder, and in its skills folder, lead to, where they lie inside ~/.claude; a link
+// to all of it opens nothing. An account set up to share CLAUDE.md, agents and skills with the
+// default one links them so, and its features read them through the links, which Seatbelt matches
+// by where they lead. A link elsewhere, or one named as the folder's secrets are, opens nothing.
+// Neither sandboxed commands nor Claude's tools can make a link in the folder.
+export function linkedIntoDefault(dir: string): string[] {
+  const defaultDir = join(homedir(), '.claude');
+  if (dir === defaultDir) return [];
+  const within = [defaultDir, real(defaultDir)];
+  const found = new Set<string>();
+  for (const folder of [dir, join(dir, 'skills')]) {
+    let names: string[];
+    try {
+      names = readdirSync(folder);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (folder === dir && ['.claude.json', 'backups', 'ide'].includes(name)) continue;
+      const path = join(folder, name);
+      try {
+        if (!lstatSync(path).isSymbolicLink()) continue;
+        const target = realpathSync(path);
+        if (within.some(root => target.startsWith(`${root}/`))) found.add(target);
+      } catch {
+        // A link that leads nowhere opens nothing.
+      }
+    }
+  }
+  return [...found];
+}
+
+// The folder Claude Code keeps its scratchpads in, which it tells Claude to write temporary files to:
+// /private/tmp/claude-<uid>/s, beside its own per-project folders, which stay as the configuration
+// has them.
+export const SCRATCH_FOLDER = `/private/tmp/claude-${process.getuid?.() ?? 0}/s`;
+
 // A configuration entry with the links in its nearest existing folder resolved, as Seatbelt matches it:
 // /var is /private/var, also for a file that does not exist yet. A glob keeps its pattern after
 // the part that names folders.

@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { COMMAND_TEXT_VAR, commandText, firstWord, matchesPattern, parseWord, simpleWords } from '../lib/command-text.ts';
+import { COMMAND_TEXT_VAR, commandText, cwdFileOf, firstWord, matchesPattern, parseWord, simpleWords } from '../lib/command-text.ts';
 
 const word = (s: string) => parseWord(s, 0)?.value ?? null;
 
@@ -169,5 +169,25 @@ describe('matchesPattern', () => {
 
   it('ignores surrounding and repeated spaces in the pattern', () => {
     assert.equal(matchesPattern(['git', 'pull'], '  git   pull '), true);
+  });
+});
+
+describe('cwdFileOf', () => {
+  const call = (file: string) => `source /Users/dev/.claude/shell-snapshots/snapshot-bash-x.sh 2>/dev/null || true && eval 'ls' < /dev/null && pwd -P >| ${file}`;
+
+  it('names the file a Bash-tool call writes its working directory to', () => {
+    assert.equal(cwdFileOf(call('/tmp/claude-fba5-cwd')), '/tmp/claude-fba5-cwd');
+    assert.equal(cwdFileOf(call('/private/tmp/claude-0a1b2c-cwd')), '/private/tmp/claude-0a1b2c-cwd');
+  });
+
+  it('names nothing that is not shaped as Claude Code names it, so that no other file is opened', () => {
+    for (const file of ['/Users/dev/.ssh/authorized_keys', '/tmp/claude-fba5-cwd/../x', '/tmp/claude--cwd', '/tmp/claude-fba5-cwdx', '/var/tmp/claude-fba5-cwd']) {
+      assert.equal(cwdFileOf(call(file)), null, file);
+    }
+  });
+
+  it('names nothing for a string without the ending', () => {
+    assert.equal(cwdFileOf('ls -la'), null);
+    assert.equal(cwdFileOf("eval 'pwd -P >| /tmp/claude-fba5-cwd; x'"), null);
   });
 });

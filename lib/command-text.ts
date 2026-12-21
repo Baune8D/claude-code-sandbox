@@ -111,6 +111,15 @@ export function commandText(cmd: string, env: NodeJS.ProcessEnv): string | null 
   return null;
 }
 
+// The file a Bash-tool call writes its working directory to at its end, `pwd -P >| <file>`, when the
+// string ends so and the file is named as Claude Code names it, /tmp/claude-<hex>-cwd; null
+// otherwise. The sandbox opens that one file for the call, so that the call's ending works whatever
+// the configuration opens.
+export function cwdFileOf(cmd: string): string | null {
+  const m = /\s&&\s+pwd -P >\| (\/(?:private\/)?tmp\/claude-[0-9a-f]+-cwd)$/.exec(cmd);
+  return m?.[1] ?? null;
+}
+
 // Whether the words match an excludedCommands entry in Claude Code's Bash rule syntax: words
 // that must match exactly, optionally followed by ` *` for one or more further words.
 export function matchesPattern(words: readonly string[], pattern: string): boolean {
