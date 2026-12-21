@@ -1,5 +1,8 @@
 # claude-code-sandbox
 
+[![CI](https://github.com/Baune8D/claude-code-sandbox/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Baune8D/claude-code-sandbox/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/Baune8D/claude-code-sandbox)](https://github.com/Baune8D/claude-code-sandbox/blob/main/LICENSE)
+
 A Seatbelt sandbox for Claude Code on macOS that takes the place of Claude Code's built-in one.
 It is built on the same library, Anthropic's
 [sandbox-runtime](https://github.com/anthropics/sandbox-runtime), and reads a policy in the
@@ -657,4 +660,5 @@ Two more work everywhere:
 
 ## License
 
-Not chosen yet.
+[MIT](LICENSE). sandbox-runtime, which the installer downloads, is Anthropic's, under the Apache
+License 2.0.
