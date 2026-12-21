@@ -11,7 +11,6 @@
 
 import { dirname, resolve } from 'node:path';
 import type { SandboxSettings } from './policy.ts';
-import { PRESET_NAMES } from './presets.ts';
 
 export type Scope = 'user' | 'project' | 'local' | 'managed';
 
@@ -85,12 +84,11 @@ export function layerProblem(settings: unknown): string | null {
   }
   if (seatbelt !== undefined) {
     if (!isObject(seatbelt)) return 'its sandbox.seatbelt is not an object';
-    if (seatbelt.rules !== undefined && !isStrings(seatbelt.rules)) return 'its sandbox.seatbelt.rules is not a list of rules';
-    if (seatbelt.presets !== undefined) {
-      if (!isStrings(seatbelt.presets)) return 'its sandbox.seatbelt.presets is not a list of preset names';
-      const unknown = seatbelt.presets.find(name => !PRESET_NAMES.includes(name));
-      if (unknown !== undefined) return `its sandbox.seatbelt.presets names ${unknown}, which is none of ${PRESET_NAMES.join(', ')}`;
-    }
+    // seatbelt is this sandbox's own key, so one it does not read is a mistake rather than a key of
+    // Claude Code's, and its rules would be lost.
+    const other = Object.keys(seatbelt).find(key => key !== 'profiles');
+    if (other !== undefined) return `its sandbox.seatbelt has ${other}, which the sandbox does not read: it takes Seatbelt rules from the files sandbox.seatbelt.profiles names`;
+    if (seatbelt.profiles !== undefined && !(isStrings(seatbelt.profiles) && seatbelt.profiles.every(p => p !== ''))) return 'its sandbox.seatbelt.profiles is not a list of paths';
   }
   return null;
 }
@@ -113,6 +111,7 @@ function blockOf(layer: Layer, bases: Bases): Sandbox {
   if (sb.filesystem) for (const key of FILESYSTEM_LISTS) if (sb.filesystem[key]) sb.filesystem[key] = sb.filesystem[key].map(path);
   if (sb.network?.allowUnixSockets) sb.network.allowUnixSockets = sb.network.allowUnixSockets.map(path);
   if (sb.credentials?.files) for (const file of sb.credentials.files) file.path = path(file.path);
+  if (sb.seatbelt?.profiles) sb.seatbelt.profiles = sb.seatbelt.profiles.map(path);
   return sb;
 }
 
@@ -135,7 +134,7 @@ const unique = <T>(items: readonly T[]): T[] => {
 //   allowManagedReadPathsOnly, only their allowRead;
 // - with either managed allowManagedDomainsOnly or allowUnsandboxedCommands set to false, the
 //   project's settings cannot loosen the sandbox: their excludedCommands, allowedDomains,
-//   allowUnixSockets, allowMachLookup, allowRead, allowWrite, Seatbelt presets and rules, and true for
+//   allowUnixSockets, allowMachLookup, allowRead, allowWrite, Seatbelt profiles, and true for
 //   allowLocalBinding and enableWeakerNetworkIsolation, are left out. Their denies still count.
 export function mergeLayers(layers: readonly Layer[], bases: Bases): SandboxSettings {
   const managed = layers.filter(l => l.scope === 'managed').map(l => blockOf(l, bases));
@@ -151,8 +150,7 @@ export function mergeLayers(layers: readonly Layer[], bases: Bases): SandboxSett
     excludedCommands: [] as string[],
     envVars: [] as NonNullable<NonNullable<Sandbox['credentials']>['envVars']>,
     files: [] as NonNullable<NonNullable<Sandbox['credentials']>['files']>,
-    presets: [] as string[],
-    rules: [] as string[],
+    profiles: [] as string[],
     deniedLocalPorts: [] as number[],
   };
   const fsLists = Object.fromEntries(FILESYSTEM_LISTS.map(key => [key, [] as string[]])) as Record<(typeof FILESYSTEM_LISTS)[number], string[]>;
@@ -165,8 +163,7 @@ export function mergeLayers(layers: readonly Layer[], bases: Bases): SandboxSett
     if (opens) lists.excludedCommands.push(...(sb.excludedCommands ?? []));
     lists.envVars.push(...(sb.credentials?.envVars ?? []));
     lists.files.push(...(sb.credentials?.files ?? []));
-    if (opens) lists.presets.push(...(sb.seatbelt?.presets ?? []));
-    if (opens) lists.rules.push(...(sb.seatbelt?.rules ?? []));
+    if (opens) lists.profiles.push(...(sb.seatbelt?.profiles ?? []));
     lists.deniedLocalPorts.push(...(sb.network?.deniedLocalPorts ?? []));
     for (const key of FILESYSTEM_LISTS) {
       const entries = sb.filesystem?.[key] ?? [];
@@ -198,12 +195,7 @@ export function mergeLayers(layers: readonly Layer[], bases: Bases): SandboxSett
       ...(lists.files.length > 0 ? { files: unique(lists.files) } : {}),
     };
   }
-  if (lists.presets.length > 0 || lists.rules.length > 0) {
-    merged.seatbelt = {
-      ...(lists.presets.length > 0 ? { presets: unique(lists.presets) } : {}),
-      ...(lists.rules.length > 0 ? { rules: unique(lists.rules) } : {}),
-    };
-  }
+  if (lists.profiles.length > 0) merged.seatbelt = { profiles: unique(lists.profiles) };
   return { sandbox: merged };
 }
 

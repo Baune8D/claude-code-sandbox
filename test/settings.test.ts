@@ -5,7 +5,6 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import type { SandboxSettings } from '../lib/policy.ts';
-import { PRESET_NAMES } from '../lib/presets.ts';
 import { type Layer, type Scope, layerProblem, mergeLayers, openReadsWarning, resolvePath, trustedBy } from '../lib/settings.ts';
 
 const HOME = '/Users/dev';
@@ -29,7 +28,7 @@ describe('layerProblem', () => {
       filesystem: { allowRead: ['.'], allowWrite: ['.'], denyRead: ['~'], denyWrite: ['./.env'], allowManagedReadPathsOnly: true },
       network: { allowedDomains: ['github.com'], deniedDomains: [], allowUnixSockets: [], allowMachLookup: [], allowLocalBinding: true, allowManagedDomainsOnly: false, deniedLocalPorts: [1, 65535] },
       credentials: { envVars: [{ name: 'GH_TOKEN', mode: 'mask' }], files: [{ path: '~/.aws', mode: 'deny' }] },
-      seatbelt: { presets: [...PRESET_NAMES], rules: ['(allow ipc-sysv-sem)'] },
+      seatbelt: { profiles: ['./seatbelt/git.sb', '~/sandbox.sb'] },
     };
     assert.equal(layerProblem({ sandbox }), null);
   });
@@ -63,11 +62,19 @@ describe('layerProblem', () => {
     }
   });
 
-  it('refuses a preset it does not know, naming the ones there are', () => {
-    const problem = layerProblem({ sandbox: { seatbelt: { presets: ['git', 'everything'] } } }) ?? '';
-    assert.match(problem, /names everything, which is none of /);
-    assert.ok(problem.includes('sysv-semaphores'), problem);
-    assert.equal(layerProblem({ sandbox: { seatbelt: { rules: [1] } } }), 'its sandbox.seatbelt.rules is not a list of rules');
+  it('refuses a key of its own seatbelt block it does not read, whose rules would be lost', () => {
+    for (const key of ['presets', 'rules']) {
+      assert.equal(
+        layerProblem({ sandbox: { seatbelt: { [key]: ['git'] } } }),
+        `its sandbox.seatbelt has ${key}, which the sandbox does not read: it takes Seatbelt rules from the files sandbox.seatbelt.profiles names`,
+      );
+    }
+  });
+
+  it('refuses profiles that are not a list of paths', () => {
+    for (const profiles of ['git.sb', [1], [''], {}]) {
+      assert.equal(layerProblem({ sandbox: { seatbelt: { profiles } } }), 'its sandbox.seatbelt.profiles is not a list of paths');
+    }
   });
 });
 
@@ -134,9 +141,13 @@ describe('mergeLayers', () => {
     assert.equal(merge(layer('user', { allowAppleEvents: true }), layer('managed', { allowAppleEvents: false })).allowAppleEvents, false);
   });
 
-  it("combines presets and rules from every layer, the project's included", () => {
-    const merged = merge(layer('user', { seatbelt: { presets: ['git'] } }), layer('project', { seatbelt: { presets: ['git', 'dotnet'], rules: ['(allow ipc-sysv-sem)'] } }));
-    assert.deepEqual(merged.seatbelt, { presets: ['git', 'dotnet'], rules: ['(allow ipc-sysv-sem)'] });
+  it("combines the profiles of every layer, the project's included, each path from its layer's start", () => {
+    const merged = merge(
+      layer('user', { seatbelt: { profiles: ['./seatbelt/git.sb', '~/shared.sb'] } }),
+      layer('project', { seatbelt: { profiles: ['.claude/sandbox.sb', '~/shared.sb'] } }),
+      layer('local', { seatbelt: { profiles: ['/opt/x.sb'] } }),
+    );
+    assert.deepEqual(merged.seatbelt, { profiles: [`${HOME}/.claude-personal/seatbelt/git.sb`, '~/shared.sb', `${HOME}/Code/app/.claude/sandbox.sb`, '/opt/x.sb'] });
   });
 
   it('leaves the layers it was given as they were', () => {
@@ -152,7 +163,7 @@ describe('mergeLayers', () => {
       filesystem: { allowRead: ['.'], allowWrite: ['.'], denyRead: ['./secrets'] },
       network: { allowedDomains: ['example.com'], deniedDomains: ['bad.example.com'], allowUnixSockets: ['/tmp/x.sock'], allowMachLookup: ['com.x'], allowLocalBinding: true },
       enableWeakerNetworkIsolation: true,
-      seatbelt: { presets: ['dotnet'], rules: ['(allow default)'] },
+      seatbelt: { profiles: ['.claude/sandbox.sb'] },
     });
     const user = layer('user', { filesystem: { allowRead: ['~/.npm'] }, network: { allowedDomains: ['registry.npmjs.org'] } });
 

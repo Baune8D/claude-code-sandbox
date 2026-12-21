@@ -37,7 +37,17 @@
     "enableWeakerNetworkIsolation": true,
     "excludedCommands": [],
     "seatbelt": {
-      "presets": ["sysv-semaphores", "sysctl-read", "process-signals", "ps", "dotnet", "chromium", "git", "ide-folders", "claude-folders"]
+      "profiles": [
+        "./seatbelt/sysv-semaphores.sb",
+        "./seatbelt/sysctl-read.sb",
+        "./seatbelt/process-signals.sb",
+        "./seatbelt/ps.sb",
+        "./seatbelt/dotnet.sb",
+        "./seatbelt/chromium.sb",
+        "./seatbelt/git.sb",
+        "./seatbelt/ide-folders.sb",
+        "./seatbelt/claude-folders.sb"
+      ]
     },
     "filesystem": {
       "allowRead": [

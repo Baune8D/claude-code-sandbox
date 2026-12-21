@@ -195,8 +195,7 @@ function status(folder: string): void {
   list('allowMachLookup', sb.network?.allowMachLookup);
   list('deniedLocalPorts', sb.network?.deniedLocalPorts);
   list('excludedCommands', sb.excludedCommands);
-  list('presets', sb.seatbelt?.presets);
-  line('seatbelt rules', String(sb.seatbelt?.rules?.length ?? 0));
+  list('seatbelt profiles', effective.profiles.map(profile => profile.path));
 }
 
 const [command, argument] = process.argv.slice(2);

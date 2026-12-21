@@ -7,7 +7,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from '
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type GitRepository, type SandboxSettings, configDirOf, configDirProblem } from './policy.ts';
+import { type GitRepository, type Profile, type SandboxSettings, configDirOf, configDirProblem, expandHome } from './policy.ts';
 import { type Layer, type Scope, layerProblem, mergeLayers, openReadsWarning, trustedBy } from './settings.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -84,6 +84,8 @@ export interface Effective {
   // What the developer should know about it, which does not stop it: a project whose settings do not
   // count yet, and reads that nothing closes.
   warnings: string[];
+  // The Seatbelt profiles it names, read.
+  profiles: Profile[];
 }
 
 // The sandbox's configuration for a project of the configuration folder: the user's settings, the
@@ -134,7 +136,7 @@ export function readSettings(dir: string, project: string): Effective {
   }
   for (const file of managedFiles()) add('managed', file);
   const sources = layers.map(layer => ({ scope: layer.scope, file: layer.source }));
-  if (problems.length > 0) return { settings: {}, problem: problems.join('; '), sources, trusted, warnings: [] };
+  if (problems.length > 0) return { settings: {}, problem: problems.join('; '), sources, trusted, warnings: [], profiles: [] };
   const bases = { home, configDir: dir, project };
   const settings = mergeLayers(layers, bases);
   // The folder's settings.json must be closed to commands both by the configuration as it stands and
@@ -144,7 +146,13 @@ export function readSettings(dir: string, project: string): Effective {
     bases,
   );
   const dirProblem = configDirProblem(settings, dir, MAC_CHECK()) ?? configDirProblem(withoutOwn, dir, MAC_CHECK());
-  if (dirProblem) return { settings: {}, problem: dirProblem, sources, trusted, warnings: [] };
+  if (dirProblem) return { settings: {}, problem: dirProblem, sources, trusted, warnings: [], profiles: [] };
+  const profiles: Profile[] = [];
+  for (const entry of settings.sandbox?.seatbelt?.profiles ?? []) {
+    const read = readProfile(expandHome(entry, home));
+    if (typeof read === 'string') return { settings: {}, problem: read, sources, trusted, warnings: [], profiles: [] };
+    profiles.push(read);
+  }
   const warnings: string[] = [];
   if (!trusted) {
     const waiting = projectSettingsFiles(project).filter(configuresSandbox);
@@ -156,7 +164,26 @@ export function readSettings(dir: string, project: string): Effective {
   }
   const open = openReadsWarning(settings);
   if (open) warnings.push(open);
-  return { settings, problem: null, sources, trusted, warnings };
+  return { settings, problem: null, sources, trusted, warnings, profiles };
+}
+
+// A Seatbelt profile the configuration names, read, or why it cannot be used. One that is missing
+// refuses rather than being skipped, since skipping its rules could open what they close, and so does
+// a link, since the sandbox closes the profile to writes by its path and a link leads writes past it.
+function readProfile(path: string): Profile | string {
+  let stat;
+  try {
+    stat = lstatSync(path);
+  } catch {
+    return `the Seatbelt profile ${path} does not exist`;
+  }
+  if (stat.isSymbolicLink()) return `the Seatbelt profile ${path} is a link, which leads writes past the path the sandbox closes: name the file it leads to`;
+  if (!stat.isFile()) return `the Seatbelt profile ${path} is not a file`;
+  try {
+    return { path, text: readFileSync(path, 'utf8') };
+  } catch (e) {
+    return `could not read the Seatbelt profile ${path}: ${message(e)}`;
+  }
 }
 
 // Whether a settings file has a sandbox block with more in it than the enabled: false that switches
@@ -173,7 +200,7 @@ function configuresSandbox(file: string): boolean {
 
 // Why the project's settings cannot count because they are reached through a link, or null. The
 // sandbox closes the two files by their paths, and a link moves what they hold elsewhere: a call
-// whose configuration lets it create .claude, as the claude-folders preset does, can make .claude a
+// whose configuration lets it create .claude, as the example claude-folders.sb does, can make .claude a
 // link to a folder holding settings it wrote, and a file the developer linked can be written where
 // the link leads. So the folder and both files must be real, or none of the project's settings count.
 function linkedProjectSettings(project: string): string | null {

@@ -146,7 +146,7 @@ fi
 # A copy that is not whole replaces nothing: the streamed copies above cannot report a failed
 # first half, so their result is checked instead.
 for required in bin/claude-sandbox-prefix bin/claude-sandbox-guard bin/nosandbox bin/claude-sandbox-file-check bin/claude-sandbox \
-    lib/helper-client.sh lib/daemon.ts lib/daemon-process.ts lib/decide.ts lib/policy.ts lib/settings.ts lib/presets.ts lib/command-text.ts \
+    lib/helper-client.sh lib/daemon.ts lib/daemon-process.ts lib/decide.ts lib/policy.ts lib/settings.ts lib/command-text.ts \
     lib/host.ts lib/file-check.ts lib/describe.ts lib/cli.ts hooks/session-context.sh node_modules/@anthropic-ai/sandbox-runtime/package.json; do
     case $required in
         bin/*) [ -f "$new/$required" ] && [ -x "$new/$required" ] ;;

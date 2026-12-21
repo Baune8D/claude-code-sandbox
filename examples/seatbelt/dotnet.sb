@@ -1,0 +1,6 @@
+; The listings of the home folder and of ~/Library/Application Support, not what is in them. .NET
+; takes UserProfile and LocalApplicationData to be empty unless access() finds those folders
+; readable: `dotnet run <file>.cs` and NUKE builds then stop. vnode-type keeps the home folder's
+; rule to folders, so a file directly under /Users stays closed.
+(allow file-read-data (literal (string-append HOME "/Library/Application Support")))
+(allow file-read-data (require-all (literal HOME) (vnode-type DIRECTORY)))

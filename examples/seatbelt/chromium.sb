@@ -1,0 +1,17 @@
+; Mach services that Chromium, Electron, Chrome and Chrome for Testing register for their own child
+; processes, which their helpers look up, and the socket that keeps one Chrome per profile, in
+; macOS's per-user temp folder whatever TMPDIR says. Playwright and Cypress need them to start a
+; browser, which also needs --no-sandbox, since macOS does not let a sandbox start inside another:
+; Playwright passes it itself.
+(allow mach-register
+  (global-name-prefix "com.electron.")
+  (global-name-prefix "org.chromium.")
+  (global-name-prefix "com.google.Chrome.MachPortRendezvousServer.")
+  (global-name-prefix "com.google.chrome.for.testing.MachPortRendezvousServer."))
+(allow mach-lookup
+  (global-name "com.apple.windowserver.active")
+  (global-name-prefix "com.electron.cypress.MachPortRendezvousServer.")
+  (global-name-prefix "com.google.Chrome.MachPortRendezvousServer.")
+  (global-name-prefix "com.google.chrome.for.testing.MachPortRendezvousServer.")
+  (global-name-prefix "org.chromium.Chromium.MachPortRendezvousServer."))
+(allow network-bind (local unix-socket (regex #"^/private/var/folders/[^/]+/[^/]+/T/com\.google\.Chrome\.[^/]+/SingletonSocket$")))

@@ -1,0 +1,7 @@
+; The signals that stop a process or check that it is there, 0, HUP, INT, KILL and TERM, to every
+; process the user may signal, so that a command can stop a dev server an earlier call started:
+; sandbox-runtime allows signals only within one call's sandbox. Every other signal still reaches
+; only the call's own processes, the ones that make a process take code from outside among them:
+; SIGUSR1 opens a Node.js process's inspector, and SIGQUIT, after a trigger file, a JVM's attach
+; socket.
+(allow signal (signal-number 0) (signal-number 1) (signal-number 2) (signal-number 9) (signal-number 15))

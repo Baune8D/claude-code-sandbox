@@ -25,7 +25,7 @@
       ]
     },
     "seatbelt": {
-      "presets": ["git", "process-signals"]
+      "profiles": [".claude/seatbelt/git.sb", ".claude/seatbelt/process-signals.sb"]
     }
   }
 }

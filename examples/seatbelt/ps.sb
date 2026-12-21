@@ -1,0 +1,4 @@
+; ps is setuid root, and macOS runs no setuid program inside a sandbox, so /bin/ps starts outside
+; it. It lives on the sealed system volume and only prints: the arguments and environment of the
+; user's processes, which a command reads through the kern.procargs2 sysctl anyway.
+(allow process-exec (literal "/bin/ps") (with no-sandbox))

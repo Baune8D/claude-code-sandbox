@@ -28,7 +28,7 @@ that work, the work wins, and the README says what was given up.
 - **The configuration is Claude Code's own settings.** The sandbox reads the `sandbox` blocks of
   the files Claude Code reads, merged as Claude Code merges them, with Claude Code's limits on
   scopes and its managed locks (`mergeLayers()` in `lib/settings.ts`). Its own keys are
-  `network.deniedLocalPorts`, `seatbelt.presets` and `seatbelt.rules`, which Claude Code ignores.
+  `network.deniedLocalPorts` and `seatbelt.profiles`, which Claude Code ignores.
   Add a key of our own only for what Claude Code's keys cannot say. The README's comparison with
   Claude Code's sandbox lists every difference in behaviour.
 - **No configuration ships with it, and none is required.** What sandbox-runtime does of its own
@@ -38,9 +38,11 @@ that work, the work wins, and the README says what was given up.
   The helper and the file check do refuse on a file they cannot read or use rather than skip it,
   since a skipped file's denies would be lost. The examples in `examples/` are documentation, read
   by nothing but the tests.
-- **Keep fixes only this sandbox can express, as presets.** Supporting what Claude Code's sandbox
-  cannot is why this one exists. Each preset in `lib/presets.ts` says which public tool needs it,
-  and none is on unless a layer names it.
+- **Seatbelt rules come from the developer's profiles.** Supporting what Claude Code's sandbox
+  cannot is why this one exists, and the developer writes it, in the files `seatbelt.profiles`
+  names. The sandbox applies no rule of its own beyond its own protections. `examples/seatbelt`
+  keeps each opening measured against a public tool, saying which tool needs it, for developers to
+  copy, and the Seatbelt suite runs them.
 - **Rely as little as possible on internals**, of sandbox-runtime or of Claude Code. Where one
   cannot be avoided, the README names it, and something catches a change: a test where a test can
   see it, as `test:sandbox` does for the profile text `injectRules` looks for, or otherwise the
@@ -54,16 +56,24 @@ Hold every change against these:
   files its configuration is read from, the files that switch it on or rank above them, and Claude
   Code's record of trusted projects. Everything else is the developer's to configure, credentials
   and Claude Code's own folders included: the sandbox does not assume what it is used for.
-
-- **Protect credentials, identities and what they reach**: the read denies, the credential
-  variables and the network allowlist.
-- **Open of sandbox-runtime's own protections only what developers need**, through presets, and
-  keep the rest closed: `.gitconfig` and the shell and ripgrep startup files stay closed, as in
-  Claude Code's sandbox.
-- **A credential file goes in `credentials.files`, never only in `denyRead`.** An `allowRead`
-  entry at or inside a `denyRead` entry opens it again, while sandbox-runtime, and the helper after
-  the presets and raw rules, state a credential file's deny after every `allowRead` entry. The
-  examples keep `denyRead` for `/Users` and `/Volumes`.
+- **The configuration means what it says.** The helper states the configuration's write denies
+  again after sandbox-runtime's rules, which would let a file they name be created in an
+  `allowWrite` root, and before the profiles, which have the last word but for the sandbox's own
+  protections (`extraRules()` in `lib/policy.ts`). Leave sandbox-runtime's own protections as they
+  are: `allowGitConfig` is not passed on, so only a profile opens `.git/config`.
+- **The examples protect credentials, identities and what they reach**: the read denies, the
+  credential variables and the network allowlist. In them a credential file goes in
+  `credentials.files`, never only in `denyRead`: an `allowRead` entry at or inside a `denyRead`
+  entry opens it again, while sandbox-runtime states a credential file's deny after every
+  `allowRead` entry.
+- **A profile names every write operation it means.** Seatbelt lets a rule naming an operation
+  outrank one naming a wildcard of it, and sandbox-runtime allows `file-write-create` and
+  `file-write-unlink` in every write root by name, so `WRITE_OPERATIONS` names all three, and so do
+  the examples.
+- **The profiles the configuration names are the sandbox's configuration**: closed to writes as
+  the settings files are, refused when missing or a link (`readProfile()` in `lib/host.ts`), and
+  tried under Seatbelt whenever they change, with a last rule, the sentinel, that shows whether a
+  profile kept the rules after it from applying (`probe()` in `lib/daemon.ts`).
 - **A repository configures the sandbox in its own `.claude` settings**, which count only once
   Claude Code's own record trusts the project (`trustedBy()`), so that the developer has seen the
   trust dialog for it. `claude -p` shows none and records none, and applied a project's settings
@@ -100,12 +110,14 @@ Hold every change against these:
   rewrites some commands, and a miss stopped sessions. The pass for `dangerouslyDisableSandbox`
   does match by text, but a miss there only keeps a call in the sandbox.
 - **`bin/claude-sandbox-file-check` is part of what the sandbox allows**, not a fault detector, so
-  keep it out of the guard. It decides from the settings layers alone and refuses a call it cannot
-  check.
+  keep it out of the guard. It decides from the settings layers alone, reads no Seatbelt profile,
+  and refuses a call it cannot check.
   Keep it simple: it checks the one absolute path a tool names, as given, and expands, joins and
   parses nothing of the tool's input.
-- **The file check may refuse more than the sandbox, never less.** A finding where it lets a tool
-  reach what the sandbox closes to commands is fixed. A finding where it only refuses more, for a
+- **The file check may refuse more than the sandbox, never less, by the settings keys.** What a
+  Seatbelt profile closes is the one exception, and the README says to close a path to both with
+  the settings keys. A finding where it lets a tool reach what the settings close to commands is
+  fixed. A finding where it only refuses more, for a
   shape of entry no example has, is left as it is.
 
 ## Workflow
@@ -115,7 +127,7 @@ Hold every change against these:
 - Only push, tag, publish or edit GitHub releases when asked.
 - Commit messages must be accurate. If one turns out to be wrong before it is pushed, reword it,
   replaying the commits and checking that the tree is unchanged. Never rewrite pushed history.
-- A change to a preset, the merge rules or an example updates the README section that explains
+- A change to an example profile, the merge rules or an example updates the README section that explains
   it, in the same commit.
 
 ## Testing
@@ -124,7 +136,7 @@ Hold every change against these:
   and macOS, with shellcheck.
 - `npm run test:sandbox` and `npm run test:install` apply Seatbelt, so they must run on a Mac
   outside any sandbox, Claude Code's included. Run both before a release, and on every change to
-  `lib/daemon.ts`, `lib/policy.ts`, `lib/settings.ts`, `lib/presets.ts`, `examples/` or
+  `lib/daemon.ts`, `lib/policy.ts`, `lib/settings.ts`, `examples/` or
   `install.sh`.
 - The suites need bash 5. They give the helper a socket, managed and user settings and a trust
   record of their own, and never touch the developer's running helpers.

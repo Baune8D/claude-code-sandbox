@@ -1,6 +1,8 @@
 // node --test test/policy.test.ts
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   WRITE_OPERATIONS,
@@ -18,7 +20,6 @@ import {
   writeRefusal,
 } from '../lib/policy.ts';
 import type { SandboxSettings } from '../lib/policy.ts';
-import { PRESETS } from '../lib/presets.ts';
 
 const HOME = '/Users/dev';
 
@@ -168,35 +169,31 @@ describe('buildConfig', () => {
     assert.deepEqual(own, []);
   });
 
-  it("lets git write its configuration only with the git preset, through sandbox-runtime's own switch", () => {
-    assert.equal(build().config.filesystem.allowGitConfig, false);
-    const withGit: SandboxSettings = { sandbox: { ...POLICY.sandbox, seatbelt: { presets: ['git'] } } };
-    assert.equal(build(withGit).config.filesystem.allowGitConfig, true);
+  it("leaves sandbox-runtime's switch for .git/config as it is, so that only a profile opens it", () => {
+    assert.equal(build().config.filesystem.allowGitConfig, undefined);
   });
 
-  it("adds a preset's Mach services and hands on its rules, what it opens below a call's folder and what it creates there", () => {
-    const built = build({ sandbox: { ...POLICY.sandbox, seatbelt: { presets: ['chromium', 'claude-folders'], rules: ['(allow ipc-sysv-sem)'] } } });
-    assert.ok(built.config.network.allowMachLookup?.includes('com.google.Chrome.MachPortRendezvousServer.*'));
-    assert.ok(built.config.network.allowMachLookup?.includes('com.apple.FSEvents'));
-    assert.deepEqual(built.presetRules, [PRESETS.chromium?.rules]);
-    assert.deepEqual(built.checkout, PRESETS['claude-folders']?.checkout);
-    assert.deepEqual(built.create, ['.claude']);
-    assert.deepEqual(built.rawRules, ['(allow ipc-sysv-sem)']);
+  it('passes allowMachLookup on as written', () => {
+    assert.deepEqual(build().config.network.allowMachLookup, POLICY.sandbox.network.allowMachLookup);
   });
 
   it('closes the files closeWrites names to writes, without opening them to reads', () => {
     const settingsFile = `${HOME}/Code/repo/.claude/settings.json`;
     const built = buildConfig(POLICY, { cwd: '/var/empty', home: HOME, closeWrites: [settingsFile] });
     assert.deepEqual(built.config.filesystem.denyWrite.at(-1), { path: settingsFile, literal: true });
-    assert.deepEqual(built.writeDenies.at(-1), { path: settingsFile, literal: true });
+    assert.deepEqual(built.protectedWrites.at(-1), { path: settingsFile, literal: true });
     assert.equal(built.config.filesystem.allowRead?.some(e => typeof e !== 'string' && e.path === settingsFile), false);
     const check = { home: HOME, resolve: (p: string) => p, resolveTarget: (p: string) => p };
     assert.notEqual(writeRefusal(built, settingsFile, check), null);
     assert.equal(writeRefusal(built, `${HOME}/Code/repo/.claude/skills/x/SKILL.md`, check), null);
   });
 
-  it('hands the credential files on, home expanded, to be stated again after every rule', () => {
-    assert.deepEqual(build().readDenies, [`${HOME}/.aws`]);
+  it("hands on only the sandbox's own files, to be closed again after the profiles, and none of the configuration's denies", () => {
+    const built = buildConfig(POLICY, { cwd: '/var/empty', home: HOME, helperFolder: `${HOME}/.cache/claude-sandbox`, protect: ['/opt/sandbox'], closeWrites: ['/r/.claude/settings.json'] });
+    assert.deepEqual(
+      built.protectedWrites.map(entry => entry.path),
+      [`${HOME}/.claude/settings.json`, `${HOME}/.claude/remote-settings.json`, `${HOME}/.claude/.claude.json`, `${HOME}/.claude.json`, `${HOME}/.cache/claude-sandbox`, '/opt/sandbox', '/r/.claude/settings.json'],
+    );
   });
 
   it('keeps no git file closed of its own', () => {
@@ -685,94 +682,77 @@ describe('socketProblem', () => {
 });
 
 describe('extraRules', () => {
-  const roots = ['/Users/dev/Code/repo', '/Users/dev/Code/odd "name"'];
-  const checkout = [...(PRESETS.git?.checkout ?? []), ...(PRESETS['ide-folders']?.checkout ?? []), ...(PRESETS['claude-folders']?.checkout ?? [])];
-  const create = ['.git', '.claude'];
-  const rules = extraRules({ roots, presetRules: ['(allow ipc-sysv-sem)'], checkout, create });
+  const variables = { HOME: '/Users/dev', PROJECT: '/Users/dev/Code/odd "name"', CWD: '/Users/dev/Code/odd "name"/sub', WRITABLE_CWD: '/private/var/empty/.not-writable' };
+  const profiles = [
+    { path: '/Users/dev/.claude/seatbelt/git.sb', text: '(allow file-write* (subpath (string-append PROJECT "/.git/hooks")))\n' },
+    { path: '/Users/dev/Code/repo/.claude/sandbox.sb', text: '(allow ipc-sysv-sem)\n; a last line without a newline' },
+  ];
+  const protectedWrites = [{ path: '/Users/dev/.claude/settings.json', literal: true as const }, { path: '/opt/sandbox', literal: true as const }];
+  const all = extraRules({ closedPorts: [15001, 15003], writeDenies: ['/Users/dev/.ssh', '/**/.env'], profiles, variables, protectedWrites, helperFolders: ['/Users/dev/.cache/claude-sandbox'] });
+  const lines = all.split('\n');
+  const at = (line: string) => lines.indexOf(line);
 
-  it("starts with the presets' rules", () => {
-    assert.ok(rules.startsWith("; The configuration's presets.\n(allow ipc-sysv-sem)\n"), rules);
+  it("closes deniedLocalPorts to the command's own connections first, so that a profile can open one", () => {
+    assert.equal(at('(deny network-outbound (remote ip "localhost:15001") (remote ip "localhost:15003"))'), 1, all);
   });
 
-  it('lets every checkout create what the presets name, and nothing more', () => {
-    const line = rules.split('\n').find(l => l.startsWith('(allow file-write-create '));
-    assert.ok(line);
-    for (const root of roots) {
-      for (const name of create) assert.ok(line.includes(`(literal ${JSON.stringify(`${root}/${name}`)})`), `${root}/${name}`);
-    }
-    assert.equal(line.match(/\(literal /g)?.length, roots.length * create.length, line);
+  it("states the configuration's write denies again before the profiles, naming every write operation, so that a profile may open them", () => {
+    const denies = `(deny ${WRITE_OPERATIONS} (subpath "/Users/dev/.ssh") ${String.raw`(regex #"^/(.*/)?\.env(/.*)?$")`})`;
+    assert.equal(at(denies), 3, all);
   });
 
-  it("closes deniedLocalPorts to the command's own connections, after the configuration's own rules", () => {
-    const lines = extraRules({ rawRules: ['(allow network-outbound (remote ip "localhost:15001"))'], closedPorts: [15001, 15003] }).split('\n');
-    const raw = lines.indexOf('(allow network-outbound (remote ip "localhost:15001"))');
-    const ports = lines.indexOf('(deny network-outbound (remote ip "localhost:15001") (remote ip "localhost:15003"))');
-    assert.ok(raw >= 0 && ports > raw, lines.join('\n'));
-    assert.equal(extraRules({}).includes('network-outbound'), false);
+  it('defines the variables before the profiles, as Seatbelt strings', () => {
+    const define = at('(define HOME "/Users/dev")');
+    assert.ok(define > 3, all);
+    assert.ok(at(String.raw`(define PROJECT "/Users/dev/Code/odd \"name\"")`) > define, all);
+    assert.ok(at('(define WRITABLE_CWD "/private/var/empty/.not-writable")') < at('; /Users/dev/.claude/seatbelt/git.sb'), all);
   });
 
-  it('allows nothing at all without a root, since a rule with no path would allow it anywhere', () => {
-    const none = extraRules({ checkout, create, writeDenies: ['/Users/dev/.ssh'] });
-    assert.deepEqual(
-      none.split('\n').filter(l => l.startsWith('(allow')),
-      [],
-    );
-    assert.ok(none.includes('(deny '), none);
+  it('appends each profile as written, in order, under its path', () => {
+    const git = at('; /Users/dev/.claude/seatbelt/git.sb');
+    const repo = at('; /Users/dev/Code/repo/.claude/sandbox.sb');
+    assert.ok(git > 0 && repo > git, all);
+    assert.equal(lines[git + 1], '(allow file-write* (subpath (string-append PROJECT "/.git/hooks")))');
+    assert.equal(lines[repo + 1], '(allow ipc-sysv-sem)');
   });
 
-  it("leaves sandbox-runtime's protection against moving a checkout, its .claude or its .git in place", () => {
-    assert.equal(
-      rules.split('\n').some(l => l.startsWith('(allow file-write-unlink file-write-create ')),
-      false,
-    );
+  it("ends a profile's last line before what follows, so that a comment there comments out nothing else", () => {
+    const comment = at('; a last line without a newline');
+    assert.ok(comment > 0, all);
+    assert.equal(lines.slice(comment + 1).find(l => l !== ''), "; The sandbox's own files stay closed to writes, whatever the profiles open.");
   });
 
-  it('opens every path the presets name in every checkout, naming all three write operations', () => {
-    const lines = rules.split('\n').filter(l => l.startsWith('(allow file-write*'));
-    assert.equal(lines.length, roots.length * checkout.length);
-    for (const l of lines) assert.ok(l.startsWith(`(allow ${WRITE_OPERATIONS} (require-all (subpath `), l);
+  it("closes the sandbox's own files to writes after the profiles, and the helpers' sockets to connections", () => {
+    const writes = lines[at("; The sandbox's own files stay closed to writes, whatever the profiles open.") + 1] ?? '';
+    assert.equal(writes, `(deny ${WRITE_OPERATIONS} (subpath "/Users/dev/.claude/settings.json") (subpath "/opt/sandbox"))`);
+    assert.ok(at(writes) > at('(allow ipc-sysv-sem)'), all);
+    assert.equal(lines.at(-1), '(deny network-outbound (remote unix-socket (subpath "/Users/dev/.cache/claude-sandbox")))');
   });
 
-  it('quotes each checkout as a Seatbelt string', () => {
-    assert.ok(rules.includes('(subpath "/Users/dev/Code/odd \\"name\\"")'));
+  it("restates none of the configuration's read denies, which sandbox-runtime states after every allowRead", () => {
+    assert.equal(all.includes('file-read*'), false);
   });
 
-  it("states every write deny and every credential file again at the end, after the configuration's own rules", () => {
-    const out = extraRules({
-      roots,
-      checkout,
-      rawRules: ['(allow file-write* (subpath "/"))', '(allow file-read* (subpath "/"))'],
-      writeDenies: ['/Users/dev/Code/repo/.git/hooks', '/**/.claude/settings.local.json', { path: '/Users/dev/Code/repo/.claude/settings.json', literal: true }],
-      readDenies: ['/Users/dev/.aws', '/Users/dev/Library/Application Support/JetBrains/*/options/dataSources*.xml'],
-    }).split('\n');
-    const writes = out.at(-3) ?? '';
-    const reads = out.at(-1) ?? '';
-    assert.ok(out.indexOf('(allow file-read* (subpath "/"))') < out.length - 4, out.join('\n'));
-    assert.ok(writes.startsWith(`(deny ${WRITE_OPERATIONS} `), writes);
-    assert.ok(writes.includes('(subpath "/Users/dev/Code/repo/.git/hooks")'), writes);
-    assert.ok(writes.includes(String.raw`(regex #"^/(.*/)?\.claude/settings\.local\.json(/.*)?$")`), writes);
-    assert.ok(writes.includes('(subpath "/Users/dev/Code/repo/.claude/settings.json")'), writes);
-    assert.ok(reads.startsWith('(deny file-read* '), reads);
-    assert.ok(reads.includes('(subpath "/Users/dev/.aws")'), reads);
-    assert.ok(reads.includes(String.raw`(regex #"^/Users/dev/Library/Application Support/JetBrains/[^/]*/options/dataSources[^/]*\.xml(/.*)?$")`), reads);
+  it('ends with the sentinel only when asked', () => {
+    assert.equal(all.includes('/usr/bin/true'), false);
+    assert.equal(extraRules({ profiles, variables, sentinel: true }).split('\n').at(-1), '(deny process-exec (literal "/usr/bin/true"))');
   });
 
-  it('adds no deny when there is none', () => {
-    assert.ok(!rules.includes('(deny '));
-  });
-
-  it('writes the regexes as raw strings', () => {
-    assert.ok(rules.includes(String.raw`(regex #"/\.claude/(commands|agents)(/.*)?$")`));
-  });
-
-  it('adds nothing for a configuration without presets, rules, ports or denies', () => {
-    assert.equal(extraRules({ roots }), '');
+  it('defines no variables without a profile, and adds nothing without ports, profiles or protections', () => {
+    assert.equal(extraRules({ variables }), '');
+    assert.equal(extraRules({ closedPorts: [15001], variables }).includes('define'), false);
   });
 });
 
-describe("the presets' paths below a call's folder", () => {
-  const checkout = [...(PRESETS.git?.checkout ?? []), ...(PRESETS['ide-folders']?.checkout ?? []), ...(PRESETS['claude-folders']?.checkout ?? [])];
-  const opens = (path: string) => checkout.some(rx => new RegExp(rx).test(path));
+describe("the example profiles' paths below a call's folder", () => {
+  const regexes = ['git.sb', 'ide-folders.sb', 'claude-folders.sb'].flatMap(name =>
+    [...readFileSync(join(import.meta.dirname, '../examples/seatbelt', name), 'utf8').matchAll(/#"([^"]*)"/g)].map(m => new RegExp(m[1] ?? '$^')),
+  );
+  const opens = (path: string) => regexes.some(rx => rx.test(path));
+
+  it('are there to check', () => {
+    assert.ok(regexes.length >= 7, String(regexes.length));
+  });
 
   for (const p of [
     '/r/.idea',
@@ -788,15 +768,16 @@ describe("the presets' paths below a call's folder", () => {
     '/r/sub/new/.git/hooks/pre-commit.sample',
     '/r/.gitmodules',
     '/r/sub/cloned/.gitmodules',
+    '/r/.git/config',
+    '/r/sub/cloned/.git/config',
   ]) {
     it(`open ${p}`, () => assert.equal(opens(p), true));
   }
 
   // What sandbox-runtime keeps closed as Claude Code's sandbox does: .gitconfig, which git does not
-  // read in a checkout of its own, and the shell and ripgrep startup files. git's own .git/config is
-  // opened through sandbox-runtime's allowGitConfig instead, and the project's settings files stay
-  // closed whatever is opened.
-  for (const p of ['/r/.git/config', '/r/.gitconfig', '/r/.bashrc', '/r/sub/.zshrc', '/r/.profile', '/r/.ripgreprc', '/r/.claude/settings.json', '/r/.claude/settings.local.json']) {
+  // read in a checkout of its own, and the shell and ripgrep startup files. The project's settings
+  // files stay closed whatever is opened.
+  for (const p of ['/r/.gitconfig', '/r/.bashrc', '/r/sub/.zshrc', '/r/.profile', '/r/.ripgreprc', '/r/.claude/settings.json', '/r/.claude/settings.local.json']) {
     it(`leave ${p} to sandbox-runtime`, () => assert.equal(opens(p), false));
   }
 

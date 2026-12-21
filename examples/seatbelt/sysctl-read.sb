@@ -1,0 +1,3 @@
+; Every sysctl read. The sysctl command's own name lookup needs more than the value asked for, and
+; JetBrains' inspectcode reads vm.swapusage before it starts MSBuild.
+(allow sysctl-read)

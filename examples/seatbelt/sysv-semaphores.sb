@@ -1,0 +1,2 @@
+; System V semaphores. lmdb's macOS build locks with them, and Angular's build cache uses lmdb.
+(allow ipc-sysv-sem)

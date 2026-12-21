@@ -21,7 +21,7 @@ process.stdout.write(
     settings: short(userSettingsFile(dir)),
     denyRead: (fs.denyRead ?? []).map(short),
     allowWrite: (fs.allowWrite ?? []).map(short),
-    presets: effective.settings.sandbox?.seatbelt?.presets ?? [],
+    profiles: effective.profiles.map(profile => short(profile.path)),
     appleEvents: effective.settings.sandbox?.allowAppleEvents === true,
     ...(effective.problem ? { problem: effective.problem } : {}),
     ...(effective.warnings.length > 0 ? { warnings: effective.warnings } : {}),

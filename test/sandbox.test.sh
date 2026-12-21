@@ -48,17 +48,18 @@ jq '.sandbox.excludedCommands = ["ls *"]
     | .sandbox.allowAppleEvents = true
     | .permissions.deny += ["Read(~/.claude/backups/**)"]
     | .sandbox.filesystem.allowRead += ["~/.claude"]
+    | .sandbox.seatbelt.profiles |= map(sub("^\\./seatbelt"; $seatbelt))
     | .sandbox.credentials.files += [{mode: "deny", path: "~/.claude/backups"}]
     | .sandbox.filesystem.denyRead += ["~/.claude/seed-admin", "~/.claude/daemon", "~/.claude/file-history", "~/.claude/bridge-spawn",
         "~/.claude/ide", "/private/tmp/cc-daemon-*", "/private/tmp/claude-*/bash-edit-diff"]
     | .sandbox.filesystem.denyWrite += ["/private/tmp/cc-daemon-*", "/private/tmp/claude-*/bash-edit-diff",
         "/private/tmp/claude-*/plugin-tool-staging", "/private/tmp/claude-*/*/*/tasks"]
-    | .sandbox.filesystem.denyWrite += [$closed]
+    | .sandbox.filesystem.denyWrite += [$closed, $rootclosed]
     | .sandbox.credentials.envVars += [{name: "CC_SANDBOX_TEST_MASKED", mode: "mask"}]
     | .sandbox.filesystem.allowRead += [$readonly, $public, $equal, $linked, $globbed]
     | .sandbox.filesystem.denyRead += [$private, $equal, ($linked + "/repo/private"), ($globbed + "/secret/**")]
     | .sandbox.credentials.files += [{mode: "deny", path: $credential}, {mode: "deny", path: $credequal}, {mode: "deny", path: $creddir}]
-    | .sandbox.filesystem.allowRead += [$credequal, ($creddir + "/inner")]' --arg closed "$WORK/repo/.vscode/closed.json" --arg readonly "$READONLY_PROBE" \
+    | .sandbox.filesystem.allowRead += [$credequal, ($creddir + "/inner")]' --arg closed "$WORK/repo/.vscode/closed.json" --arg rootclosed "$WORK/repo/closed.json" --arg readonly "$READONLY_PROBE" --arg seatbelt "$ROOT/examples/seatbelt" \
     --arg private "$READONLY_PROBE/private" --arg public "$READONLY_PROBE/private/public" --arg credential "$READONLY_PROBE/credential" \
     --arg equal "$HOME/$PROBE-equal" --arg linked "$HOME/$PROBE-linked" --arg globbed "$HOME/$PROBE-glob" \
     --arg credequal "$HOME/$PROBE-credequal" --arg creddir "$HOME/$PROBE-creddir" \
@@ -294,7 +295,8 @@ git init -q "$BARE"
 check "a checkout without .claude can create it, with its commands" "wrote" \
     "$(bash_call_in "$BARE" 'mkdir -p .claude/commands && echo x > .claude/commands/c.md && echo wrote')"
 check "and .mcp.json" "wrote" "$(bash_call 'echo {} > .mcp.json && echo wrote')"
-check "but not a file under them that the policy closes" "Operation not permitted" "$(bash_call 'mkdir -p .vscode && echo x > .vscode/closed.json')"
+check "a profile's opening comes after the configuration's denyWrite, so ide-folders.sb opens a file there it closes" "wrote" \
+    "$(bash_call 'mkdir -p .vscode && echo x > .vscode/closed.json && echo wrote')"
 check "the shell startup files stay closed, as in Claude Code's sandbox" "Operation not permitted" "$(bash_call 'echo x > .bashrc')"
 check "and so does .ripgreprc" "Operation not permitted" "$(bash_call 'mkdir -p sub && echo x > sub/.ripgreprc')"
 check "the .git of the folder a call starts in cannot be moved out of the way, which sandbox-runtime forbids of its own" "Operation not permitted" "$(bash_call 'mv .git .git-x && mv .git-x .git && echo moved')"
@@ -439,7 +441,7 @@ write_by_check() {
     jq -cn --arg p "$1" '{session_id: "s-1", cwd: "/tmp", hook_event_name: "PreToolUse", tool_name: "Write", tool_input: {file_path: $p}}' |
         "$ROOT/bin/claude-sandbox-file-check" >/dev/null 2>&1 && echo writable || echo closed
 }
-jq -n --arg probe "$HOME_PROBE" --arg credequal "$HOME/$PROBE-credequal" --arg closed "$WORK/repo/.vscode/closed.json" \
+jq -n --arg probe "$HOME_PROBE" --arg credequal "$HOME/$PROBE-credequal" --arg closed "$WORK/repo/closed.json" \
     '{sandbox: {filesystem: {allowRead: [$probe, $credequal], allowWrite: [$probe, $closed]}}}' >"$CC_SANDBOX_USER_SETTINGS"
 check "an allowRead in the developer's settings opens what the policy keeps closed, to both" "sandbox readable, check readable" \
     "sandbox $(read_by_sandbox "$HOME_PROBE/marker"), check $(read_by_check "$HOME_PROBE/marker")"
@@ -451,7 +453,7 @@ check "an allowWrite there opens the folder for writing, to both" "wrote writabl
     "$(bash_call "echo x > $(printf %q "$HOME_PROBE/written") && echo wrote") $(write_by_check "$HOME_PROBE/written")"
 check "and nothing else of it" "Operation not permitted" "$(bash_call "echo x > $(printf %q "$HOME_PROBE.txt")")"
 check "and an allowWrite of what the policy's denyWrite closes leaves it closed" "Operation not permitted" \
-    "$(bash_call "mkdir -p .vscode && echo y > .vscode/closed.json")"
+    "$(bash_call "echo y > closed.json")"
 echo '{"sandbox": {"filesystem": {"allowRead": [' >"$CC_SANDBOX_USER_SETTINGS"
 check "a developer file that cannot be parsed refuses the call, rather than open what its denies close" "is not valid JSON" \
     "$(bash_call 'echo ran')"
@@ -683,8 +685,47 @@ check "the next call reaches an allowed domain through a new helper" "200" \
     "$(stall_call "curl -s --max-time 10 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/")"
 check "which is not the one that stopped" "new" "$([[ $(cat "$stall_socket.pid" 2>/dev/null) != "$stalled" ]] && echo new || echo same)"
 
-# A trusted project without a .claude folder, under the suite's configuration, whose claude-folders
-# preset lets a call create one.
+# The configuration's Seatbelt profiles, on a helper of their own with managed settings of their own:
+# the variables they name, resolved as Seatbelt matches paths; the sandbox's own files and sockets,
+# closed after them whatever they open; and a profile Seatbelt rejects, or one that keeps the rules
+# after it from applying, refused with the reason.
+mkdir -p "$WORK/profile-managed" "$WORK/profiles" || exit 1
+PROFILE="$WORK/profiles/extra.sb"
+jq --arg p "$PROFILE" '.sandbox.seatbelt.profiles += [$p]' "$POLICY" >"$WORK/profile-managed/managed-settings.json"
+profile_call() { CC_SANDBOX_MANAGED_DIR="$WORK/profile-managed" CC_SANDBOX_SOCKET="$WORK/profile/daemon.sock" CC_SANDBOX_LOG="$WORK/other.log" bash_call "$1"; }
+cat >"$PROFILE" <<EOF
+; The project is under the per-user temporary folder, /var/folders, which Seatbelt matches as
+; /private/var/folders: the deny holds only if PROJECT is given with its links resolved.
+(deny file-write* file-write-create file-write-unlink (literal (string-append PROJECT "/closed-by-profile")))
+(allow file-write* file-write-create file-write-unlink (subpath (string-append HOME "/$PROBE")))
+EOF
+check "a profile's rule on PROJECT holds, the project's links resolved" "Operation not permitted" "$(profile_call ': > closed-by-profile')"
+check "and one on HOME opens what it names" "wrote" "$(profile_call "echo x > $(printf %q "$HOME_PROBE/by-profile") && echo wrote")"
+check "the profile itself cannot be written" "Operation not permitted" "$(profile_call ": >> $(printf %q "$PROFILE")")"
+cat >"$PROFILE" <<EOF
+(allow file-write* file-write-create file-write-unlink (subpath "/"))
+(allow network-outbound (remote unix-socket (subpath "${CC_SANDBOX_SOCKET%/*}")))
+(allow network-outbound (remote unix-socket (subpath "$WORK/profile")))
+EOF
+check "a profile that opens everything is read from the next call" "wrote" "$(profile_call "echo x > $(printf %q "$READONLY_PROBE/by-profile") && echo wrote")"
+check "but leaves the project's settings closed" "Operation not permitted" "$(profile_call ': >> .claude/settings.json')"
+check "and itself" "Operation not permitted" "$(profile_call ": >> $(printf %q "$PROFILE")")"
+check "and the helpers' sockets" "exit 7" \
+    "$(profile_call "curl -s --max-time 5 --unix-socket $WORK/profile/daemon.sock -o /dev/null http://sandbox-helper/wrap; echo exit \$?")"
+printf '(allow nonsense-operation)\n' >"$PROFILE"
+out=$(profile_call 'echo ran'; echo "exit $?")
+check "a profile Seatbelt rejects refuses every call, with Seatbelt's reason" "Seatbelt refused the sandbox profile, with the Seatbelt profiles" "$out"
+check "and runs nothing" "absent" "$([[ $out == *ran* ]] && echo present || echo absent)"
+# A profile that redefines deny turns every deny after it into nothing, the sandbox's own among them.
+printf '(define (deny . rules) #t)\n' >"$PROFILE"
+check "and so does one that keeps the rules after it from applying, the sandbox's own among them" "keeps the rules after it from applying" "$(profile_call 'echo ran')"
+printf '; nothing\n' >"$PROFILE"
+check "a profile that is fixed is read from the next call" "ran" "$(profile_call 'echo ran')"
+rm "$PROFILE"
+check "and one that is gone refuses every call, rather than lose its rules" "the Seatbelt profile $PROFILE does not exist" "$(profile_call 'echo ran')"
+
+# A trusted project without a .claude folder, under the suite's configuration, whose claude-folders.sb
+# profile lets a call create one.
 BARE="$WORK/bare-repo"
 git init -q "$BARE" || exit 1
 jq -n --arg r "$(cd "$REPO" && pwd -P)" --arg b "$(cd "$BARE" && pwd -P)" '{projects: {($r): {hasTrustDialogAccepted: true}, ($b): {hasTrustDialogAccepted: true}}}' >"$WORK/bare-claude.json"
@@ -710,7 +751,7 @@ rm -rf "/private/tmp/$PROBE-planted"
 # project of its own that Claude Code's record trusts.
 SCOPED="$WORK/scoped-repo"
 git init -q "$SCOPED" && mkdir -p "$SCOPED/.claude" "$WORK/scoped-managed" "$WORK/scoped-outside" || exit 1
-cp "$ROOT/examples/scoped-repository.json" "$SCOPED/.claude/settings.json"
+cp "$ROOT/examples/scoped-repository.json" "$SCOPED/.claude/settings.json" && cp -R "$ROOT/examples/seatbelt" "$SCOPED/.claude/seatbelt"
 jq -n --arg p "$(cd "$SCOPED" && pwd -P)" '{projects: {($p): {hasTrustDialogAccepted: true}}}' >"$WORK/scoped-claude.json"
 # scoped <command...> — runs the command with the scoped project's settings and helper.
 scoped() (
@@ -733,7 +774,9 @@ check "its commands write in the project" "wrote" "$(scoped_call 'echo x > writt
 check "and nowhere else the suite's folder holds" "refused" \
     "$(scoped_call "echo x > $(printf %q "$WORK/scoped-outside/written") 2>/dev/null && echo wrote || echo refused")"
 check "nor its own settings" "refused" "$(scoped_call ': >> .claude/settings.json 2>/dev/null && echo wrote || echo refused')"
-check "git works there, with the git preset" "committed" \
+check "nor the Seatbelt profiles they name" "refused" "$(scoped_call ': >> .claude/seatbelt/git.sb 2>/dev/null && echo wrote || echo refused')"
+check "while a profile they do not name is the project's" "wrote" "$(scoped_call ': >> .claude/seatbelt/ps.sb && echo wrote')"
+check "git works there, with the git profile" "committed" \
     "$(scoped_call 'git add written && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm x && git status --short && echo committed')"
 check "and its network reaches what the project allows" "200" \
     "$(scoped_call "curl -s --max-time 10 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/")"

@@ -40,7 +40,7 @@ closed=$(list denyRead "the folders the configuration's denyRead lists")
 warnings=$(jq -r '.warnings // [] | .[]' <<<"$described" 2> /dev/null)
 writable=$(list allowWrite "the paths the configuration's allowWrite lists")
 sources=$(list sources "")
-presets=$(list presets "none")
+profiles=$(list profiles "none")
 project=$(value project)
 problem=$(value problem)
 reading="Reading is closed under ${closed}, apart from what the configuration opens again. The credential files it names stay closed whatever else is opened."
@@ -52,7 +52,7 @@ context=$(cat <<EOF
 Bash commands in this session run in claude-code-sandbox, a Seatbelt sandbox that takes the place of Claude Code's own: Claude Code's own sandbox is off.
 
 - ${reading}
-- Writing is open in ${writable}, and in \$TMPDIR, wherever the session started. What the configuration closes stays closed, and so do the project's .claude/settings.json and .claude/settings.local.json: a git checkout, pull or rebase that would change one leaves it as it was and reports it as modified, so tell the developer rather than commit it. Below the folder a command starts in, sandbox-runtime keeps .git/hooks, .gitmodules, .claude/commands and agents, .mcp.json, .idea, .vscode and the shell startup files closed unless a preset opens them. Presets in effect: ${presets}.
+- Writing is open in ${writable}, and in \$TMPDIR, wherever the session started. What the configuration closes stays closed, and so do the project's .claude/settings.json and .claude/settings.local.json and the Seatbelt profiles the configuration names: a git checkout, pull or rebase that would change one leaves it as it was and reports it as modified, so tell the developer rather than commit it. Below the folder a command starts in, sandbox-runtime keeps .git/hooks, .git/config, .gitmodules, .claude/commands and agents, .mcp.json, .idea, .vscode and the shell startup files closed unless the configuration's Seatbelt profiles open them. Seatbelt profiles in effect: ${profiles}.
 - Network goes through a proxy that reaches only the domains the configuration lists. Names resolve for any domain, through macOS' resolver rather than the proxy, but a direct connection reaches only localhost, so a client that ignores HTTPS_PROXY reaches nothing else.
 - A command that hits the sandbox fails with "Operation not permitted", or for the network with a refused connection or HTTP 403.
 - To remove a worktree, \`cd\` out of it in a call of its own first. The sandbox refuses to remove the folder a call starts in, its \`.git\` and \`.claude\`, and every folder above it, and it is set before the command runs, so a \`cd\` at the start of the same command does not help: \`git worktree remove\` stops partway with "Operation not permitted".

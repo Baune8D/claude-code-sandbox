@@ -72,7 +72,7 @@ try {
   const effective = readSettings(CONFIG_DIR, project);
   if (effective.problem) refuse(`The sandbox's configuration for ${project} cannot be used, so Claude's file tools are refused as its commands are: ${effective.problem}`, unchecked);
   const toplevel = gitToplevel(cwd);
-  const closeWrites = [...new Set([...projectSettingsFiles(project), ...(toplevel ? projectSettingsFiles(toplevel) : [])])];
+  const closeWrites = [...new Set([...projectSettingsFiles(project), ...(toplevel ? projectSettingsFiles(toplevel) : []), ...effective.profiles.map(p => p.path)])];
   // What a command may reach does not depend on the folder it starts in, so the configuration is
   // built for one no one can write, as the helper's is for the session.
   const built = buildConfig(effective.settings, {

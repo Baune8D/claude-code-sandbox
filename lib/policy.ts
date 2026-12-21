@@ -4,10 +4,9 @@
 
 import type { SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime';
 import { basename, dirname, join, normalize } from 'node:path';
-import { PRESETS } from './presets.ts';
 
 // The parts of a Claude Code settings file the sandbox reads: Claude Code's own sandbox keys, and
-// a few of this sandbox's own, which Claude Code does not know: network.deniedLocalPorts and seatbelt.
+// a few of this sandbox's own, which Claude Code does not know: network.deniedLocalPorts and seatbelt.profiles.
 export interface SandboxSettings {
   permissions?: {
     deny?: string[];
@@ -37,11 +36,10 @@ export interface SandboxSettings {
       // proxy alike. buildConfig and extraRules write it out.
       deniedLocalPorts?: number[];
     };
-    // This sandbox's own key: presets, named in lib/presets.ts, and raw Seatbelt rules, appended to
-    // the profile after sandbox-runtime's.
+    // This sandbox's own key: the files of Seatbelt rules appended to the profile after
+    // sandbox-runtime's, in the order the layers name them.
     seatbelt?: {
-      presets?: string[];
-      rules?: string[];
+      profiles?: string[];
     };
   };
 }
@@ -57,24 +55,27 @@ interface Literal {
   literal: true;
 }
 
+// A Seatbelt profile the configuration names: its path, and the rules it holds, as read.
+export interface Profile {
+  path: string;
+  text: string;
+}
+
 export interface BuiltConfig {
   config: SandboxRuntimeConfig;
-  // Every write deny, the configuration's home expanded and the sandbox's own literal, which
-  // extraRules states again after every rule it adds, so that no rule opens what they close.
-  writeDenies: (string | Literal)[];
-  // The credential files, closed to reads, which extraRules states again after every rule it adds.
-  readDenies: string[];
-  // Where extraRules opens again what sandbox-runtime closes of its own: the folder a call starts
-  // in, when allowWrite opens it, and nothing otherwise.
+  // The configuration's write denies, home expanded, which extraRules states again before the
+  // profiles: sandbox-runtime re-allows creating and removing files in every allowWrite root with
+  // rules that name those operations, which outrank its denies of file-write*.
+  writeDenies: string[];
+  // The sandbox's own files, which extraRules closes to writes again after the configuration's
+  // Seatbelt profiles: the configuration folder's files that decide what the sandbox does, the
+  // helpers' folder, the installed copy and closeWrites.
+  protectedWrites: Literal[];
+  // The folder a call starts in when allowWrite opens it, and nothing otherwise: the profiles'
+  // WRITABLE_CWD.
   openRoots: string[];
   // The configuration's deniedLocalPorts, which extraRules closes to the command's own connections.
   closedPorts: number[];
-  // The presets' rules, what they open below the folder a call starts in and what they let it
-  // create there, and the configuration's own rules.
-  presetRules: string[];
-  checkout: string[];
-  create: string[];
-  rawRules: string[];
 }
 
 // Each spelling of loopback a request through sandbox-runtime's proxy can name: a deniedDomains
@@ -114,13 +115,10 @@ export function socketProblem(socket: string, config: SandboxRuntimeConfig, home
   return connectable ? `${path} is under ${connectable}, whose sockets sandboxed commands may use` : null;
 }
 
-// A command reads what allowRead opens and writes what allowWrite opens, with the jobs folder of
-// configDir, the session's Claude Code configuration folder, and tmpDir, the TMPDIR
-// sandbox-runtime gives commands: the folder a call starts in opens nothing of
-// its own. sandbox-runtime closes some paths of its own below that folder, and extraRules opens
-// them again there when allowWrite opens the folder; its rules allow writes, so they are left out
-// for a folder that cannot be written. `real` resolves links, as /tmp to /private/tmp, for that
-// decision; a pattern in allowWrite does not count for it. helperFolder, the helper's socket
+// A command reads what allowRead opens and writes what allowWrite opens, with tmpDir, the TMPDIR
+// sandbox-runtime gives commands: the folder a call starts in opens nothing of its own. openRoots
+// names that folder when allowWrite opens it, for the profiles' WRITABLE_CWD. `real` resolves links,
+// as /tmp to /private/tmp, for that decision; a pattern in allowWrite does not count for it. helperFolder, the helper's socket
 // folder, cannot be written whatever the configuration opens: a socket a command put there would
 // decide what runs outside the sandbox. Nor can protect, the installed copy, whose code decides what
 // the sandbox allows, and which can be read, so that nosandbox runs, as a refusal, where it is not a
@@ -154,7 +152,6 @@ export function buildConfig(
   const net = sb.network ?? {};
   const deny = settings.permissions?.deny ?? [];
   const closedPorts = net.deniedLocalPorts ?? [];
-  const presets = (sb.seatbelt?.presets ?? []).flatMap(name => (PRESETS[name] ? [PRESETS[name]] : []));
 
   const configFiles = configFolderFiles(configDir, home);
   const helperWrites = tmpDir ? [tmpDir] : [];
@@ -164,10 +161,8 @@ export function buildConfig(
 
   // Paths the helper adds are literal: a folder named `feature[1]` is not a glob.
   const literal = (path: string) => ({ path, literal: true as const });
-  const writeDenies = [
-    ...[...(fs.denyWrite ?? []), ...ruleTargets(deny, 'Edit')].map(p => expandHome(p, home)),
-    ...[...configFiles, ...(helperFolder ? [helperFolder] : []), ...protect, ...closeWrites].map(literal),
-  ];
+  const writeDenies = [...(fs.denyWrite ?? []), ...ruleTargets(deny, 'Edit')].map(p => expandHome(p, home));
+  const protectedWrites = [...configFiles, ...(helperFolder ? [helperFolder] : []), ...protect, ...closeWrites].map(literal);
   const config: SandboxRuntimeConfig = {
     network: {
       allowedDomains: net.allowedDomains ?? [],
@@ -176,11 +171,9 @@ export function buildConfig(
       deniedDomains: [...(net.deniedDomains ?? []), ...closedPorts.flatMap(port => LOOPBACK_SPELLINGS.map(host => `${host}:${port}`))],
       allowUnixSockets: net.allowUnixSockets,
       allowLocalBinding: net.allowLocalBinding,
-      allowMachLookup: [...new Set([...(net.allowMachLookup ?? []), ...presets.flatMap(p => p.machLookup ?? [])])],
+      allowMachLookup: net.allowMachLookup,
     },
     filesystem: {
-      // sandbox-runtime's own switch for .git/config, which the git preset turns on.
-      allowGitConfig: presets.some(p => p.allowGitConfig === true),
       denyRead: [...(fs.denyRead ?? []), ...ruleTargets(deny, 'Read')],
       allowRead: [...(fs.allowRead ?? []), ...protect.map(literal)],
       allowWrite: [...(fs.allowWrite ?? []), ...helperWrites.map(literal)],
@@ -203,17 +196,7 @@ export function buildConfig(
   const asDeny = <T extends { mode: string }>(entries: T[]) => entries.map(e => (e.mode === 'mask' ? { ...e, mode: 'deny' as const } : e));
   const { envVars, files, ...rest } = sb.credentials ?? {};
   config.credentials = { ...rest, ...(envVars ? { envVars: asDeny(envVars) } : {}), files: asDeny(files ?? []) };
-  return {
-    config,
-    writeDenies,
-    readDenies: config.credentials.files?.map(file => expandHome(file.path, home)) ?? [],
-    openRoots: writable(cwd) ? [cwd] : [],
-    closedPorts,
-    presetRules: presets.flatMap(p => (p.rules ? [p.rules] : [])),
-    checkout: [...new Set(presets.flatMap(p => p.checkout ?? []))],
-    create: [...new Set(presets.flatMap(p => p.create ?? []))],
-    rawRules: sb.seatbelt?.rules ?? [],
-  };
+  return { config, writeDenies, protectedWrites, openRoots: writable(cwd) ? [cwd] : [], closedPorts };
 }
 
 // The files of a Claude Code configuration folder, ~/.claude unless CLAUDE_CONFIG_DIR names another,
@@ -387,8 +370,8 @@ function isFinal(deny: Entry & { credential: boolean }, allows: readonly Entry[]
 // folder opens it again, and a deny inside an allowRead closes it for good, the order
 // sandbox-runtime gives its read rules. A glob in denyRead and a credential file close what they
 // match whatever allowRead opens, and a glob in allowRead opens nothing, so where the rule is
-// simpler than sandbox-runtime's, it refuses. The listings of the home folder and of Application Support that policy/extra-rules.sb
-// opens are left out: Claude's Read tool reads files, not folders.
+// simpler than sandbox-runtime's, it refuses. What the configuration's Seatbelt profiles open or
+// close is left out: the check reads no Seatbelt rules.
 export function readRefusal(built: BuiltConfig, path: string, check: FileCheck): string | null {
   const of = targetOf(path, check);
   if ('refusal' in of) return of.refusal;
@@ -459,47 +442,54 @@ function globSource(pattern: string): string {
   return rx;
 }
 
-// What the sandbox appends to sandbox-runtime's profile, in this order: the presets' rules; what the
-// presets open again below each root, the folder a call starts in when allowWrite opens it, and the
-// names they let it create there; the configuration's own rules; then the closed ports, every write
-// deny and every credential file, stated again. Seatbelt applies the last rule that matches, so no
-// preset and no rule of the configuration's own opens a credential file, a written-off path or a
-// closed port.
+// What the sandbox appends to sandbox-runtime's profile, in this order: the closed ports and the
+// configuration's write denies, which sandbox-runtime's own rules would let a file be created
+// against; the configuration's Seatbelt profiles, after the variables they may use; and the
+// sandbox's own files, closed to writes, and the helpers' sockets, closed to connections. Seatbelt
+// applies the last rule that matches, and one that names an operation before one that names a
+// wildcard of it, so the denies name every write operation, and a profile can open or close
+// anything else, but not the sandbox itself. With
+// sentinel, a last rule denies running /usr/bin/true, so that a probe can tell whether a profile
+// kept the rules after it from applying, as an unterminated comment would.
 export function extraRules({
-  roots = [],
-  presetRules = [],
-  checkout = [],
-  create = [],
-  rawRules = [],
   closedPorts = [],
   writeDenies = [],
-  readDenies = [],
+  profiles = [],
+  variables = {},
+  protectedWrites = [],
+  helperFolders = [],
+  sentinel = false,
 }: {
-  roots?: readonly string[];
-  presetRules?: readonly string[];
-  checkout?: readonly string[];
-  create?: readonly string[];
-  rawRules?: readonly string[];
   closedPorts?: readonly number[];
   writeDenies?: readonly (string | Literal)[];
-  readDenies?: readonly (string | Literal)[];
+  profiles?: readonly Profile[];
+  variables?: Readonly<Record<string, string>>;
+  protectedWrites?: readonly (string | Literal)[];
+  helperFolders?: readonly string[];
+  sentinel?: boolean;
 }): string {
-  const opened = roots.flatMap(root => checkout.map(rx => `(allow ${WRITE_OPERATIONS} (require-all (subpath ${JSON.stringify(root)}) (regex #"${rx}")))`));
-  // Without a root there is nothing to create: an allow with no path in it would allow it anywhere.
-  const created = roots.flatMap(root => create.map(name => `(literal ${JSON.stringify(join(root, name))})`));
   return [
-    ...(presetRules.length > 0 ? ["; The configuration's presets.", ...presetRules] : []),
-    ...(opened.length > 0 ? ['; What the presets open again below the folder a call starts in, which sandbox-runtime closes there.', ...opened] : []),
-    ...(created.length > 0 ? ['; What the presets let the folder a call starts in create, which sandbox-runtime still keeps from being moved.', `(allow file-write-create ${created.join(' ')})`] : []),
-    ...(rawRules.length > 0 ? ["; The configuration's own rules.", ...rawRules] : []),
     ...(closedPorts.length > 0
       ? [
           "; The ports on localhost deniedLocalPorts closes, to the command's own connections. buildConfig denies them to the proxy.",
           `(deny network-outbound ${closedPorts.map(port => `(remote ip "localhost:${port}")`).join(' ')})`,
         ]
       : []),
-    ...(writeDenies.length > 0 ? ['; What is closed to writes stays closed.', `(deny ${WRITE_OPERATIONS} ${writeDenies.map(denyFilter).join(' ')})`] : []),
-    ...(readDenies.length > 0 ? ['; The credential files stay closed to reads.', `(deny file-read* ${readDenies.map(denyFilter).join(' ')})`] : []),
+    ...(writeDenies.length > 0 ? ["; The configuration's write denies, which hold as written: a profile may open them.", `(deny ${WRITE_OPERATIONS} ${writeDenies.map(denyFilter).join(' ')})`] : []),
+    ...(profiles.length > 0
+      ? [
+          "; What the configuration's Seatbelt profiles may name.",
+          ...Object.entries(variables).map(([name, value]) => `(define ${name} ${JSON.stringify(value)})`),
+          // Each profile on lines of its own, so that a last line without a newline, a comment
+          // among them, ends before what follows.
+          ...profiles.flatMap(profile => [`; ${profile.path.replace(/\n/g, ' ')}`, profile.text, '']),
+        ]
+      : []),
+    ...(protectedWrites.length > 0 ? ["; The sandbox's own files stay closed to writes, whatever the profiles open.", `(deny ${WRITE_OPERATIONS} ${protectedWrites.map(denyFilter).join(' ')})`] : []),
+    ...(helperFolders.length > 0
+      ? ["; And the helpers' sockets to connections.", `(deny network-outbound ${helperFolders.map(folder => `(remote unix-socket (subpath ${JSON.stringify(folder)}))`).join(' ')})`]
+      : []),
+    ...(sentinel ? ["; The probe's sentinel: /usr/bin/true runs only if a profile kept this rule from applying.", '(deny process-exec (literal "/usr/bin/true"))'] : []),
   ].join('\n');
 }
 

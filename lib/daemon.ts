@@ -39,7 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { COMMAND_TEXT_VAR, commandText } from './command-text.ts';
 import { answers, startDetached } from './daemon-process.ts';
 import { Passes, decide } from './decide.ts';
-import { configDir, gitRepository, message, projectSettingsFiles, protectedPaths, readSettings, real, resolved } from './host.ts';
+import { type Effective, configDir, gitRepository, message, projectSettingsFiles, protectedPaths, readSettings, real, resolved } from './host.ts';
 import { type GitRepository, type SandboxSettings, buildConfig, configDirOf, extraRules, injectRules, socketProblem } from './policy.ts';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -69,6 +69,9 @@ if (process.argv[2] === '--spawn') {
 const SOCKET: string = process.argv[2] ?? '';
 const PROJECT: string = process.argv[3] ?? '';
 const HELPER_FOLDER = dirname(SOCKET);
+// The profiles' WRITABLE_CWD where allowWrite does not open the folder a call starts in: a path no
+// one can make, in a folder of root's that stays empty, so that a rule on it matches nothing.
+const NOT_WRITABLE = '/private/var/empty/.not-writable';
 const CONFIG_DIR = configDir();
 // The TMPDIR sandbox-runtime gives commands, which it leaves to its caller to create, as Claude
 // Code does for its own sandbox. Outside /private/tmp/claude-<uid>, whose sessions' tasks folders
@@ -201,9 +204,10 @@ function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
 
 let SESSION = '';
 let STAMP = '';
-// The configuration's presets and Seatbelt rules the profile was last run with. Seatbelt reads a
-// profile only when a call starts, so a rule it refuses would fail every call: the helper runs `true`
-// under the profile once whenever they change, and refuses with Seatbelt's reason.
+// The configuration's Seatbelt profiles, as read, that the sandbox's profile was last run with.
+// Seatbelt reads a profile only when a call starts, so a rule it refuses would fail every call: the
+// helper runs a command under the profile once whenever they change, and refuses with Seatbelt's
+// reason.
 let PROBED: string | null = null;
 // Why the helper could not set the sandbox up, if it could not. It then refuses every call with
 // the reason, and restarts once a configuration that was the reason can be used.
@@ -252,9 +256,9 @@ async function wrap(req: WrapRequest, { dryRun = false } = {}): Promise<string[]
   }
   const unsafe = socketProblem(SOCKET, session, HOME, real);
   if (unsafe) return ['refused', `the sandbox helper's socket is not private: ${unsafe}`];
-  const seatbelt = JSON.stringify(settings.sandbox?.seatbelt ?? {});
+  const seatbelt = JSON.stringify(effective.profiles);
   if (seatbelt !== PROBED) {
-    const problem = await probe(settings);
+    const problem = await probe(effective);
     if (problem) return ['refused', problem];
     PROBED = seatbelt;
   }
@@ -268,7 +272,7 @@ async function wrap(req: WrapRequest, { dryRun = false } = {}): Promise<string[]
     if (!dryRun) log({ mode: 'unsandboxed', reason: decision.reason, sessionId: req.sessionId ?? null, cwd: req.cwd, text: decision.text.slice(0, 200) });
     return ['unsandboxed', req.shell, '-c', req.command];
   }
-  const reply = await sandboxed(req, settings, git);
+  const reply = await sandboxed(req, effective, git);
   if (!dryRun && reply[0] === 'sandboxed') log({ mode: 'sandboxed', sessionId: req.sessionId ?? null, cwd: req.cwd, text: decision.text?.slice(0, 200) ?? null });
   return reply;
 }
@@ -276,14 +280,14 @@ async function wrap(req: WrapRequest, { dryRun = false } = {}): Promise<string[]
 // The sandbox-exec call for a command: sandbox-runtime's, for the call's folder, with the sandbox's
 // own rules appended to its profile. Neither a command nor Claude's file tools may write the
 // project's settings files, nor those of the repository the call runs in.
-function sandboxed(req: WrapRequest, settings: SandboxSettings, git: GitRepository | null): Promise<string[]> {
+function sandboxed(req: WrapRequest, effective: Pick<Effective, 'settings' | 'profiles'>, git: GitRepository | null, { sentinel = false } = {}): Promise<string[]> {
   return oneAtATime(async () => {
     // sandbox-runtime reads the working directory when it writes a profile, so calls are wrapped
     // one at a time, each after a chdir to its own directory.
     process.chdir(req.cwd);
     const protect = protectedPaths();
-    const closeWrites = [...new Set([...projectSettingsFiles(PROJECT), ...(git ? projectSettingsFiles(git.toplevel) : [])])];
-    const built = buildConfig(settings, { cwd: req.cwd, home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect, closeWrites, configDir: CONFIG_DIR, real });
+    const closeWrites = [...new Set([...projectSettingsFiles(PROJECT), ...(git ? projectSettingsFiles(git.toplevel) : []), ...effective.profiles.map(p => p.path)])];
+    const built = buildConfig(effective.settings, { cwd: req.cwd, home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect, closeWrites, configDir: CONFIG_DIR, real });
     const { argv } = await SandboxManager.wrapWithSandboxArgv(req.command, req.shell, { filesystem: built.config.filesystem });
     const last = argv.length - 1;
     // sandbox-runtime names paths with links resolved, /private/var for /var among them, so each
@@ -300,15 +304,22 @@ function sandboxed(req: WrapRequest, settings: SandboxSettings, git: GitReposito
           return true;
         });
     };
+    const [writableCwd] = built.openRoots;
     const rules = extraRules({
-      roots: [...new Set([...built.openRoots, ...built.openRoots.map(real)])],
-      presetRules: built.presetRules,
-      checkout: built.checkout,
-      create: built.create,
-      rawRules: built.rawRules,
       closedPorts: built.closedPorts,
       writeDenies: spellings(built.writeDenies),
-      readDenies: spellings(built.readDenies),
+      profiles: effective.profiles,
+      // With links resolved, as Seatbelt matches paths.
+      variables: {
+        HOME: real(HOME),
+        PROJECT: real(PROJECT),
+        CONFIG_DIR: real(CONFIG_DIR),
+        CWD: real(req.cwd),
+        WRITABLE_CWD: writableCwd === undefined ? NOT_WRITABLE : real(writableCwd),
+      },
+      protectedWrites: spellings(built.protectedWrites),
+      helperFolders: [...new Set([HELPER_FOLDER, real(HELPER_FOLDER)])],
+      sentinel,
     });
     const wrapped = last >= 1 ? injectRules(argv[last] ?? '', rules) : null;
     if (wrapped === null) return ['refused', "could not add the sandbox's own rules to its profile, so the command did not run"];
@@ -319,7 +330,10 @@ function sandboxed(req: WrapRequest, settings: SandboxSettings, git: GitReposito
 
 // Why Seatbelt refuses the profile the configuration gives, or null: `true` run under it, in the
 // project's folder.
-async function probe(settings: SandboxSettings): Promise<string | null> {
+// The command the probe runs: /usr/bin/true is denied by the sentinel after every other rule, so
+// it runs only where a profile kept the rules after it from applying.
+const PROBE_MARK = 'claude-code-sandbox: the rules after the profiles did not apply';
+async function probe(effective: Pick<Effective, 'settings' | 'profiles'>): Promise<string | null> {
   const cwd = existsSync(PROJECT) ? PROJECT : '/var/empty';
   let git: GitRepository | null = null;
   try {
@@ -327,11 +341,14 @@ async function probe(settings: SandboxSettings): Promise<string | null> {
   } catch {
     // The probe needs no repository.
   }
-  const reply = await sandboxed({ command: 'true', cwd, shell: '/bin/bash', commandText: null }, settings, git);
+  const command = `/usr/bin/true 2>/dev/null && echo '${PROBE_MARK}'; exit 0`;
+  const reply = await sandboxed({ command, cwd, shell: '/bin/bash', commandText: null }, effective, git, { sentinel: true });
   if (reply[0] !== 'sandboxed') return `the sandbox could not be built: ${reply.slice(1).join(' ')}`;
   const run = spawnSync(reply[1] ?? '/bin/bash', reply.slice(2), { encoding: 'utf8', timeout: 10_000 });
-  if (run.status === 0) return null;
-  return `Seatbelt refused the sandbox profile, a preset or a rule of sandbox.seatbelt among it: ${(run.stderr || run.error?.message || '').trim().slice(0, 300)}`;
+  const named = effective.profiles.map(p => p.path).join(', ');
+  if (run.status !== 0) return `Seatbelt refused the sandbox profile${named ? `, with the Seatbelt profiles ${named}` : ''}: ${(run.stderr || run.error?.message || '').trim().slice(0, 300)}`;
+  if (run.stdout.includes(PROBE_MARK)) return `a Seatbelt profile among ${named} keeps the rules after it from applying, the sandbox's own protections among them, as an unterminated comment or string would`;
+  return null;
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -395,9 +412,9 @@ try {
     const session = sessionConfig(effective.settings);
     SESSION = sessionKey(session);
     await SandboxManager.initialize(session);
-    const problem = await probe(effective.settings);
+    const problem = await probe(effective);
     if (problem) throw new Error(problem);
-    PROBED = JSON.stringify(effective.settings.sandbox?.seatbelt ?? {});
+    PROBED = JSON.stringify(effective.profiles);
   }
 } catch (e) {
   STARTUP_PROBLEM = { message: message(e), fromSettings: false, at: Date.now() };

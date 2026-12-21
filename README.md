@@ -12,11 +12,12 @@ It differs in four ways:
 - **A repository can configure it alone.** Switch it on for one repository and give it that
   repository's paths, domains and tools, in the repository's own `.claude` settings. Sandboxed
   commands and Claude's file tools cannot write those settings, so only you change them.
-- **It can open what Claude Code's settings have no key for.** Named presets cover System V
-  semaphores (lmdb, and with it Angular's build cache), sysctl reads, stopping a dev server an
-  earlier call started, `/bin/ps`, the folder listings .NET needs, Chromium's and Electron's Mach
-  services for Playwright and Cypress, and the parts of a checkout sandbox-runtime closes, such as
-  `.git/hooks`. Raw Seatbelt rules cover the rest.
+- **It takes Seatbelt rules of your own.** Seatbelt profiles you write, named in the settings, are
+  appended to the profile, for what Claude Code's settings have no key for. `examples/seatbelt`
+  has one for each opening measured against a tool that needed it: System V semaphores (lmdb, and
+  with it Angular's build cache), sysctl reads, stopping a dev server an earlier call started,
+  `/bin/ps`, the folder listings .NET needs, Chromium's and Electron's Mach services for Playwright
+  and Cypress, and the parts of a checkout sandbox-runtime closes, such as `.git/hooks`.
 - **It holds Claude's file tools to the same configuration.** Read, Grep and Glob may read what a
   sandboxed command may read, and Edit, Write and NotebookEdit may write what it may write.
 - **It can close ports on localhost.** It closes them both to a command's own connections and to
@@ -60,8 +61,8 @@ Bash-tool call, shell-form hook and stdio MCP server launch as
 - **Hooks and MCP servers** run as they would without a prefix. Claude Code never sandboxed them.
 - **Bash-tool calls** go to the sandbox helper, `lib/daemon.ts`, a long-lived process the prefix
   asks over a Unix socket how to run each call. The helper reads the settings layers, builds a
-  sandbox-runtime configuration from them, appends the Seatbelt rules of the presets they name and
-  their raw rules to the generated profile, and replies with the `sandbox-exec` command to run.
+  sandbox-runtime configuration from them, appends the Seatbelt profiles they name to the
+  generated profile, and replies with the `sandbox-exec` command to run.
   The prefix runs it in its own place. Commands go through sandbox-runtime's filtering proxy,
   which lives as long as the helper.
 - **Three kinds of call run outside the sandbox**, as they do under Claude Code's own sandbox: a
@@ -98,8 +99,8 @@ them. The helper reads the settings again on every call:
 - A change to the network lists, credentials or Apple Events is swapped into sandbox-runtime and
   its proxy with `updateConfig`. The proxy reads it at its next connection, so a process already
   running keeps the connections it has.
-- A change to the presets or raw rules is tried once, by running `true` under the new profile, and
-  refused with Seatbelt's own error if Seatbelt rejects it.
+- A change to a Seatbelt profile is tried once, by running a command under the new profile, see
+  [Seatbelt profiles](#seatbelt-profiles).
 
 The helper exits, and the next call starts a new one, in three cases:
 
@@ -119,11 +120,13 @@ refuses every call when an `allowUnixSockets` entry would let a command connect 
 command that could plant or reach the socket would decide what runs outside the sandbox. When no
 helper can be reached, the prefix runs nothing and exits 126.
 
-The helper refuses every call, with the reason, in three cases:
+The helper refuses every call, with the reason, in four cases:
 
 - a settings file cannot be read or is not valid JSON;
 - a file's `sandbox` block has a shape the helper cannot read, such as a list of something other
-  than strings, or a preset that does not exist;
+  than strings, or a key in `seatbelt` other than `profiles`;
+- a Seatbelt profile is missing, is a link, is rejected by Seatbelt, or keeps the rules after it
+  from applying, see [Seatbelt profiles](#seatbelt-profiles);
 - the configuration folder lies where sandboxed commands may write, see
   [Several accounts](#several-accounts).
 
@@ -397,8 +400,8 @@ the same file serves both:
 
 - `network.deniedLocalPorts`: ports on localhost that commands may not reach, see
   [Closed ports on localhost](#closed-ports-on-localhost);
-- `seatbelt.presets`: what to open beyond sandbox-runtime, by name, see [Presets](#presets);
-- `seatbelt.rules`: Seatbelt rules to append to the profile, see [Raw rules](#raw-rules).
+- `seatbelt.profiles`: files of Seatbelt rules to append to the profile, see
+  [Seatbelt profiles](#seatbelt-profiles).
 
 Managed settings can limit what a repository opens, with Claude Code's own locks:
 
@@ -406,7 +409,7 @@ Managed settings can limit what a repository opens, with Claude Code's own locks
 - `filesystem.allowManagedReadPathsOnly: true`: only managed settings' `allowRead` counts;
 - either the first lock, or `allowUnsandboxedCommands: false`: the project's two files cannot
   loosen the sandbox. Their `excludedCommands`, `allowedDomains`, `allowUnixSockets`,
-  `allowMachLookup`, `allowRead`, `allowWrite`, presets and raw rules are left out, and so is a
+  `allowMachLookup`, `allowRead`, `allowWrite` and Seatbelt profiles are left out, and so is a
   `true` for `allowLocalBinding` or `enableWeakerNetworkIsolation`. Their denies still count.
 
 ### A configuration for one repository
@@ -435,10 +438,12 @@ and nothing else of the home folder, and reach GitHub and npm and nothing else:
         { "mode": "deny", "name": "NPM_TOKEN" }
       ]
     },
-    "seatbelt": { "presets": ["git", "process-signals"] }
+    "seatbelt": { "profiles": [".claude/seatbelt/git.sb", ".claude/seatbelt/process-signals.sb"] }
   }
 }
 ```
+
+It names two of the example profiles, copied into the repository's `.claude/seatbelt`.
 
 Add what your tools read and write as you meet it: a command that hits the sandbox fails with
 `Operation not permitted`, or for the network with a refused connection or HTTP 403. Reading
@@ -449,28 +454,32 @@ repositories, as user settings, where its `.` entries are the configuration fold
 folders code lives in, what Claude Code needs of its configuration folder, the caches and
 toolchains of npm, Cargo, Gradle, Maven, Go, .NET, Python, Composer, Ruby, Xcode, Playwright and
 Cypress, and their registries. It closes Claude Code's login files and the credential files of
-cloud CLIs, git and publishing tools, and names every preset. Copy from it.
+cloud CLIs, git and publishing tools, and names every example profile, from the configuration
+folder's `seatbelt` folder. Copy from it.
 
 ### Closed whatever the configuration opens
 
 - **The project's settings.** The project's `.claude/settings.json` and
   `.claude/settings.local.json`, and those of the repository a call starts in, are closed to
   sandboxed commands and to Claude's file tools, whatever `allowWrite` says. That is what lets a
-  repository configure everything, raw rules included: only you change it. They must be real files
-  in a real `.claude` folder. If the folder or either file is a link, none of the project's
-  settings count and the sandbox refuses: where a preset lets a call create `.claude`, a call could
-  make it a link to settings it wrote, and a link leads writes past the closed path. A `git checkout`,
+  repository configure everything, Seatbelt rules included: only you change it. They must be real
+  files in a real `.claude` folder. If the folder or either file is a link, none of the project's
+  settings count and the sandbox refuses: where a profile lets a call create `.claude`, as
+  `claude-folders.sb` does, a call could make it a link to settings it wrote, and a link leads
+  writes past the closed path. A `git checkout`,
   `pull` or `rebase` in the sandbox that would change one of them switches all the same, with exit
   0, and leaves that file as it was, which git then reports as modified. A commit of everything
   would carry the old settings onto the branch. Run such a command outside the sandbox. The
   session hook tells the model so.
+- **The Seatbelt profiles the configuration names**, closed the same way, see
+  [Seatbelt profiles](#seatbelt-profiles).
 - **The installed copy and the helpers' folder**, whose code and sockets decide what the sandbox
   allows, are closed to writes.
 - **The files in the configuration folder that decide what the sandbox does**: its
   `settings.json`, `remote-settings.json` and `.claude.json`, see
   [Several accounts](#several-accounts).
 - **What sandbox-runtime keeps closed of its own** below the folder a call starts in: the shell
-  and ripgrep startup files, `.gitconfig`, and, unless a preset opens them, `.git/hooks`,
+  and ripgrep startup files, `.gitconfig`, and, unless a profile opens them, `.git/hooks`, `.git/config`,
   `.gitmodules`, `.claude/commands` and `agents`, `.mcp.json`, `.idea` and `.vscode`.
 
 ### Read denies and credential files
@@ -478,46 +487,95 @@ cloud CLIs, git and publishing tools, and names every preset. Copy from it.
 An `allowRead` entry at or inside a `denyRead` entry opens that path again: `~` in `allowRead`
 under a `denyRead` of `/Users` opens the whole home folder. A file in `credentials.files` with
 mode `deny` stays closed whatever `allowRead` says: sandbox-runtime states its deny again after
-every `allowRead` entry, and so does the helper, after the presets and raw rules. So put what must
+every `allowRead` entry. So put what must
 stay closed, such as `~/.aws`, in `credentials.files`, and keep `denyRead` for the broad folders,
 such as `/Users`.
 
-Write denies need no such care: `denyWrite` wins over `allowWrite` wherever they meet. An entry
-means what it says: `*` in `allowedDomains` opens every domain.
+Write denies need no such care: `denyWrite` wins over `allowWrite` wherever they meet. The helper
+states them again after sandbox-runtime's rules, which would let a file they name be created in an
+`allowWrite` root. An entry means what it says: `*` in `allowedDomains` opens every domain.
 
-### Presets
+### Seatbelt profiles
 
-`seatbelt.presets` names what to open beyond sandbox-runtime. None is on unless a layer names it.
-Each was measured against a tool that needed it:
-
-| Preset | Opens | For |
-| --- | --- | --- |
-| `git` | `.git/config` through sandbox-runtime's `allowGitConfig`; `.git/hooks` and `.gitmodules` below the folder a call starts in; creating `.git` | `push -u`; `git init` and `git clone`, which copy sample hooks; clones with submodules |
-| `process-signals` | Signals 0, HUP, INT, KILL and TERM to every process your account may signal | Stopping a dev server an earlier call started |
-| `sysv-semaphores` | System V semaphores | lmdb, and with it Angular's build cache |
-| `sysctl-read` | Every sysctl read | The `sysctl` command, and tools such as JetBrains' inspectcode |
-| `ps` | `/bin/ps`, started outside the sandbox | `ps`, which is setuid root, and macOS runs no setuid program inside a sandbox |
-| `dotnet` | The listings of the home folder and of `~/Library/Application Support`, not what is in them | .NET, which takes `UserProfile` and `LocalApplicationData` to be empty otherwise |
-| `chromium` | Mach service registration for Chromium, Electron, Chrome and Chrome for Testing, Chrome's `SingletonSocket`, and the Mach services they look up | Playwright and Cypress starting a browser |
-| `ide-folders` | `.idea` and `.vscode` below the folder a call starts in | IDE-generated and tracked project files |
-| `claude-folders` | `.claude/commands`, `.claude/agents` and `.mcp.json` below the folder a call starts in; creating `.claude` | A project's commands, agents and MCP servers, and checkouts that carry them |
-
-A preset opens what lies below the folder a call starts in only where `allowWrite` opens that
-folder. Every other signal than those of `process-signals` still reaches only the call's own
-processes: SIGUSR1 opens a Node.js process's inspector, and SIGQUIT can make a JVM open an attach
-socket. A browser started inside the sandbox needs `--no-sandbox`, which Playwright passes itself.
-
-### Raw rules
-
-`seatbelt.rules` takes Seatbelt rules as strings, appended to the profile after the presets':
+`seatbelt.profiles` names files of Seatbelt rules, which the helper appends to sandbox-runtime's
+profile, in the order the layers name them:
 
 ```json
-{ "sandbox": { "seatbelt": { "rules": ["(allow mach-lookup (global-name \"com.example.agent\"))"] } } }
+{ "sandbox": { "seatbelt": { "profiles": ["./seatbelt/git.sb", "~/dotfiles/sandbox/agent.sb"] } } }
 ```
 
-When the rules change, the helper runs `true` under the new profile once, and refuses every call
-with Seatbelt's error if it fails. The write denies, the credential files and the closed ports are
-stated again after the raw rules, so a raw rule cannot open those.
+A path reads as every path in its layer does, so `./seatbelt/git.sb` in user settings is in the
+configuration folder, and `.claude/sandbox.sb` in a repository's settings is in the repository.
+None ships with the sandbox: `examples/seatbelt` has one for each opening measured against a tool
+that needed it, to copy and change.
+
+| Example | Opens | For |
+| --- | --- | --- |
+| `git.sb` | `.git/hooks`, `.gitmodules` and `.git/config` below the folder a call starts in; creating `.git` | `git init` and `git clone`, which copy sample hooks; clones with submodules; `push -u` |
+| `process-signals.sb` | Signals 0, HUP, INT, KILL and TERM to every process your account may signal | Stopping a dev server an earlier call started |
+| `sysv-semaphores.sb` | System V semaphores | lmdb, and with it Angular's build cache |
+| `sysctl-read.sb` | Every sysctl read | The `sysctl` command, and tools such as JetBrains' inspectcode |
+| `ps.sb` | `/bin/ps`, started outside the sandbox | `ps`, which is setuid root, and macOS runs no setuid program inside a sandbox |
+| `dotnet.sb` | The listings of the home folder and of `~/Library/Application Support`, not what is in them | .NET, which takes `UserProfile` and `LocalApplicationData` to be empty otherwise |
+| `chromium.sb` | Mach service registration for Chromium, Electron, Chrome and Chrome for Testing, Chrome's `SingletonSocket`, and the Mach services they look up | Playwright and Cypress starting a browser |
+| `ide-folders.sb` | `.idea` and `.vscode` below the folder a call starts in | IDE-generated and tracked project files |
+| `claude-folders.sb` | `.claude/commands`, `.claude/agents` and `.mcp.json` below the folder a call starts in; creating `.claude` | A project's commands, agents and MCP servers, and checkouts that carry them |
+
+Every other signal than those of `process-signals.sb` still reaches only the call's own processes:
+SIGUSR1 opens a Node.js process's inspector, and SIGQUIT can make a JVM open an attach socket. A
+browser started inside the sandbox needs `--no-sandbox`, which Playwright passes itself.
+
+**Variables.** A profile can name these, defined before the first profile with their links
+resolved, as Seatbelt matches paths:
+
+| Variable | Is |
+| --- | --- |
+| `HOME` | The home folder |
+| `PROJECT` | The project, see [The project](#the-project) |
+| `CONFIG_DIR` | The session's Claude Code configuration folder |
+| `CWD` | The folder the call starts in |
+| `WRITABLE_CWD` | The folder the call starts in where `allowWrite` opens it, and a path that does not exist where it does not |
+
+```scheme
+; git init and git clone copy sample hooks, where allowWrite opens the folder a call starts in.
+(allow file-write* file-write-create file-write-unlink
+  (require-all (subpath WRITABLE_CWD) (regex #"/\.git/hooks(/.*)?$")))
+```
+
+A rule on `CWD` applies wherever a call starts, a checkout the configuration keeps read-only
+included, so the examples that open paths below it use `WRITABLE_CWD`.
+
+**Order.** The helper appends, in this order:
+
+1. the `deniedLocalPorts` rule, see [Closed ports on localhost](#closed-ports-on-localhost);
+2. the configuration's write denies, stated again, see
+   [Read denies and credential files](#read-denies-and-credential-files);
+3. the profiles;
+4. the sandbox's own protections: its own files closed to writes, and the helpers' sockets to
+   connections.
+
+Seatbelt applies the last rule that matches, so a profile can open or close anything the settings
+say, but not the sandbox itself. **One rule outranks the order:** a rule that names an operation
+wins over one that names a wildcard of it, wherever each stands. sandbox-runtime allows creating
+and removing files in every `allowWrite` root with rules that name `file-write-create` and
+`file-write-unlink`, so a profile that closes or opens writes names all three:
+`file-write* file-write-create file-write-unlink`. A rule that names only `file-write*` leaves
+creating a file as sandbox-runtime has it.
+
+**Checks.** A profile is refused, and with it every call, until it is fixed, when it:
+
+- is missing, since its rules would be lost;
+- is a link, since the sandbox closes it to writes by its path;
+- is rejected by Seatbelt: when a profile changes, the helper runs a command under the new profile
+  once, and refuses with Seatbelt's error;
+- keeps the rules after it from applying, as one that redefines `deny` would: that command checks
+  that a last rule, after the sandbox's own protections, still applies.
+
+The profiles the configuration names are closed to commands and to Claude's file tools, as the
+project's settings are, and count from a project's settings only once Claude Code trusts it.
+
+**The file check reads no profile.** What a profile opens stays closed to Claude's file tools, and
+what a profile closes stays open to them. Close a path to both with the settings keys.
 
 ### Closed ports on localhost
 
@@ -663,9 +721,10 @@ would. A path that is not absolute, or not in normal form (with `.` or `..` part
 since a `..` after a link lands somewhere other than the same path with the `..` dropped. A call
 it cannot check is refused, and so is every call while the configuration cannot be used.
 
-It may refuse more than the sandbox, never less. The one exception is sandbox-runtime's own
-protections below the folder a call starts in, such as `.zshrc`, which it does not repeat because
-the package does not export them.
+It may refuse more than the sandbox, never less, by the settings keys. Two exceptions: what a
+Seatbelt profile closes, since the check reads no profile, and sandbox-runtime's own protections
+below the folder a call starts in, such as `.zshrc`, which it does not repeat because the package
+does not export them.
 
 Claude Code's own `permissions.blockWritesOutsideWorkingDirectories` would bind the writing tools
 to the working directories instead, but it also removes `EnterWorktree` and `ExitWorktree` from
@@ -675,10 +734,7 @@ the session.
 
 Opened, where Claude Code's sandbox has no key for it:
 
-- **What the presets and raw rules open**, when the configuration names them, see
-  [Presets](#presets).
-- **`.git/config`**, through sandbox-runtime's own `allowGitConfig`, which Claude Code does not
-  pass on, with the `git` preset.
+- **Whatever your Seatbelt profiles open**, see [Seatbelt profiles](#seatbelt-profiles).
 
 Closed, where Claude Code's sandbox leaves it open:
 
@@ -719,8 +775,8 @@ the access is there. It is not built against prompt injection or an agent that w
 has known ways out:
 
 - **Files that later run outside the sandbox.** A sandboxed command can write git hooks and
-  `.git/config` with the `git` preset, npm scripts, the scripts a repository's `.claude` settings
-  name as hooks, and `.mcp.json` with the `claude-folders` preset. All of these run outside the
+  `.git/config` with a profile such as `git.sb`, npm scripts, the scripts a repository's `.claude`
+  settings name as hooks, and `.mcp.json` with one such as `claude-folders.sb`. All of these run outside the
   sandbox later. Only the project's two settings files are closed.
 - **Another checkout's settings.** The settings files closed are the project's and those of the
   repository a call starts in. A worktree or repository elsewhere that `allowWrite` opens keeps
@@ -765,6 +821,9 @@ Undocumented behaviour of Claude Code:
   Not measured: if it is not shown, the model still has the warnings.
 - Which settings files a session applies: a worktree session gets the main checkout's
   `settings.local.json`, and unknown keys are ignored.
+
+Seatbelt's profile language, which your profiles are written in: its operation names, and that
+one naming an operation outranks one naming a wildcard of it, as measured on macOS 27.3.
 
 Internals of sandbox-runtime:
 
@@ -813,7 +872,6 @@ The code is TypeScript that Node runs directly, since Node 22.18 and later strip
 | `hooks/session-context.sh` | The SessionStart hook |
 | `lib/daemon.ts` | The helper |
 | `lib/settings.ts` | Validates and merges the settings layers, and reads trust |
-| `lib/presets.ts` | The presets |
 | `lib/policy.ts` | Turns the configuration into sandbox-runtime's configuration and Seatbelt rules, and decides the file check |
 | `lib/host.ts` | Finds and reads the settings files, git and resolved paths |
 | `lib/cli.ts` | `claude-sandbox`, and the settings that switch the sandbox on |
@@ -824,7 +882,7 @@ The code is TypeScript that Node runs directly, since Node 22.18 and later strip
 | `lib/daemon-process.ts` | Starts one helper between callers that start at once |
 | `lib/helper-client.sh` | How the prefix and the guard reach the helper |
 | `lib/patch-sandbox-runtime.ts` | Patches sandbox-runtime's HTTPS tunnel |
-| `examples/` | Configurations to start from |
+| `examples/` | Configurations and Seatbelt profiles to start from |
 
 The prefix, the guard and the helper honour a few variables for the test suites, which an
 installed copy ignores:

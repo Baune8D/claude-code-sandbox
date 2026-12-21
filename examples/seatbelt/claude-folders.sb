@@ -1,0 +1,8 @@
+; Claude Code's project commands and agents and .mcp.json, which sandbox-runtime closes below the
+; folder a call starts in, and making .claude there. The project's .claude/settings.json and
+; settings.local.json stay closed whatever this opens: the sandbox closes them after every profile.
+; WRITABLE_CWD keeps these closed in a checkout allowWrite does not open, see git.sb.
+(allow file-write* file-write-create file-write-unlink
+  (require-all (subpath WRITABLE_CWD) (regex #"/\.claude/(commands|agents)(/.*)?$"))
+  (require-all (subpath WRITABLE_CWD) (regex #"/\.mcp\.json$")))
+(allow file-write-create (literal (string-append WRITABLE_CWD "/.claude")))

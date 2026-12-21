@@ -31,7 +31,7 @@ trap cleanup EXIT
 # configuration in the user's settings of the suite's home folder.
 mkdir -p "$FAKE_HOME/.claude" "$WORK/repo/.claude"
 git init -q "$WORK/repo"
-cp "$ROOT/examples/macos-developer.json" "$FAKE_HOME/.claude/settings.json"
+cp "$ROOT/examples/macos-developer.json" "$FAKE_HOME/.claude/settings.json" && cp -R "$ROOT/examples/seatbelt" "$FAKE_HOME/.claude/seatbelt"
 
 # check <name> <expected substring> <actual output>
 check() {
@@ -101,7 +101,7 @@ check "and creates no socket where they point" "absent" "$([[ -e $WORK/elsewhere
 mkdir -p "$FAKE_HOME/.claude-other"
 check "a configuration folder without settings runs its calls, with what sandbox-runtime does of its own" "home readable" \
     "$(CLAUDE_CONFIG_DIR="$FAKE_HOME/.claude-other" bash_call "ls $(printf %q "$REAL_HOME") >/dev/null 2>&1 && echo home readable || echo home blocked")"
-cp "$ROOT/examples/macos-developer.json" "$FAKE_HOME/.claude-other/settings.json"
+cp "$ROOT/examples/macos-developer.json" "$FAKE_HOME/.claude-other/settings.json" && cp -R "$ROOT/examples/seatbelt" "$FAKE_HOME/.claude-other/seatbelt"
 check "one whose settings let commands write it is refused" "lies where sandboxed commands may write" \
     "$(CLAUDE_CONFIG_DIR="$FAKE_HOME/.claude-other" bash_call 'echo other account')"
 jq '.sandbox.filesystem.allowWrite -= ["/private/var/folders"]' "$ROOT/examples/macos-developer.json" > "$FAKE_HOME/.claude-other/settings.json"

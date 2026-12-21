@@ -35,7 +35,8 @@ ENV_FILE="$WORK/env"
 # own for writing, so that a configuration folder beside that folder counts as one commands cannot
 # write, wherever TMPDIR is. The user's settings add to it.
 mkdir -p "$WORK/managed" "$WORK/proj" && git init -q "$WORK/proj"
-jq --arg writable "$WORK/writable" '.sandbox.filesystem.allowWrite = ["~/Code", $writable] | .sandbox.filesystem.denyRead = ["/Users", "/Volumes"]' \
+jq --arg writable "$WORK/writable" --arg seatbelt "$ROOT/examples/seatbelt" \
+    '.sandbox.filesystem.allowWrite = ["~/Code", $writable] | .sandbox.filesystem.denyRead = ["/Users", "/Volumes"] | .sandbox.seatbelt.profiles |= map(sub("^\\./seatbelt"; $seatbelt))' \
     "$ROOT/examples/macos-developer.json" > "$WORK/managed/managed-settings.json"
 printf '{"sandbox": {"filesystem": {"allowWrite": ["~/work"]}}}\n' > "$WORK/user-settings.json"
 export CC_SANDBOX_MANAGED_DIR="$WORK/managed" CC_SANDBOX_USER_SETTINGS="$WORK/user-settings.json"
@@ -76,8 +77,10 @@ check "it says reading is closed where denyRead closes it" has "$CONTEXT" 'Readi
 check "it no longer says the folder a command runs in is writable" lacks "$WRITE_LINE" "the checkout the command runs in"
 
 check "it says the project's settings files stay closed" has "$CLOSED_LINE" "so do the project's .claude/settings.json and .claude/settings.local.json"
-check "and what sandbox-runtime keeps closed below a command's folder unless a preset opens it" has "$CLOSED_LINE" ".git/hooks, .gitmodules, .claude/commands and agents, .mcp.json, .idea, .vscode and the shell startup files closed unless a preset opens them"
-check "and the presets in effect" has "$CLOSED_LINE" "Presets in effect: sysv-semaphores, sysctl-read, process-signals, ps, dotnet, chromium, git, ide-folders, claude-folders."
+check "and what sandbox-runtime keeps closed below a command's folder unless a profile opens it" has "$CLOSED_LINE" ".git/hooks, .git/config, .gitmodules, .claude/commands and agents, .mcp.json, .idea, .vscode and the shell startup files closed unless the configuration's Seatbelt profiles open them"
+SHORT_ROOT=${ROOT/#"$HOME"/\~}
+check "and the Seatbelt profiles in effect, in order" has "$CLOSED_LINE" "Seatbelt profiles in effect: $SHORT_ROOT/examples/seatbelt/sysv-semaphores.sb, $SHORT_ROOT/examples/seatbelt/sysctl-read.sb,"
+check "and that they are closed to writes" has "$CLOSED_LINE" "and the Seatbelt profiles the configuration names"
 NETWORK_LINE=$(grep -F 'Network goes through' <<<"$CONTEXT")
 check "it says names resolve in the sandbox" has "$NETWORK_LINE" "Names resolve"
 check "it says lookups do not go through the proxy" has "$NETWORK_LINE" "through macOS' resolver rather than the proxy"

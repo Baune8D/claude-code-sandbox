@@ -254,6 +254,19 @@ mkdir -p "$WORK/empty-managed"
 out=$(POLICY_SETTING="$WORK/empty-managed/managed-settings.json" file_check "$(input Read "$APP/a")")
 exactly "a configuration that closes no reads lets every read through, as the sandbox does" "exit 0" "$out"
 
+# The Seatbelt profiles the configuration names are closed to Claude's tools as its settings are, and
+# one that is missing or is a link refuses every call rather than lose its rules.
+mkdir -p "$WORK/profiles-managed" "$FAKE_HOME/Code/profiles" && printf '(allow ipc-sysv-sem)\n' > "$FAKE_HOME/Code/profiles/a.sb" || exit 1
+jq --arg p "$FAKE_HOME/Code/profiles/a.sb" '.sandbox.seatbelt.profiles = [$p]' "$POLICY" > "$WORK/profiles-managed/managed-settings.json"
+with_profile() { POLICY_SETTING="$WORK/profiles-managed/managed-settings.json" file_check "$1"; }
+exits "a Seatbelt profile the configuration names cannot be written, though allowWrite opens its folder" 2 "$(with_profile "$(input Write "$FAKE_HOME/Code/profiles/a.sb")")"
+exactly "while the rest of its folder can" "exit 0" "$(with_profile "$(input Write "$FAKE_HOME/Code/profiles/b.sb")")"
+mv "$FAKE_HOME/Code/profiles/a.sb" "$FAKE_HOME/Code/profiles/aside.sb"
+check "a profile that does not exist refuses every call" "the Seatbelt profile $FAKE_HOME/Code/profiles/a.sb does not exist" "$(with_profile "$(input Read "$APP/a")")"
+ln -s "$FAKE_HOME/Code/profiles/aside.sb" "$FAKE_HOME/Code/profiles/a.sb"
+check "and so does one that is a link" "the Seatbelt profile $FAKE_HOME/Code/profiles/a.sb is a link" "$(with_profile "$(input Read "$APP/a")")"
+rm -r "$FAKE_HOME/Code/profiles"
+
 # The project's own settings count once Claude Code's record trusts the project, and neither they
 # nor the settings of the repository the hook runs in can be written by Claude's tools.
 mkdir -p "$APP/.claude"

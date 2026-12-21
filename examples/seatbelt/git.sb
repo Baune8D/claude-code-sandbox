@@ -1,0 +1,14 @@
+; What git needs in a checkout, which sandbox-runtime closes below the folder a call starts in:
+; .git/hooks, without which git init and git clone stop at copying git's sample hooks; .gitmodules,
+; without which a clone of a repository with submodules stops at checking it out; .git/config, which
+; git writes for `push -u`, a branch's upstream and its remotes; and making .git, for git init. A
+; hook runs outside the sandbox at the next git command.
+;
+; WRITABLE_CWD is the folder a call starts in where allowWrite opens it, and a path that does not
+; exist where it does not, so that these rules open nothing in a checkout the configuration keeps
+; read-only.
+(allow file-write* file-write-create file-write-unlink
+  (require-all (subpath WRITABLE_CWD) (regex #"/\.git/hooks(/.*)?$"))
+  (require-all (subpath WRITABLE_CWD) (regex #"/\.gitmodules$"))
+  (require-all (subpath WRITABLE_CWD) (regex #"/\.git/config$")))
+(allow file-write-create (literal (string-append WRITABLE_CWD "/.git")))
