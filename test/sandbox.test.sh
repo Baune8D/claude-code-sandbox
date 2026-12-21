@@ -37,7 +37,7 @@ cleanup() {
     for pid in "$WORK"/*/daemon.sock.pid "$CLAUDE_TMP/${PROBE:?}"/h/daemon.sock.pid; do [[ -f $pid ]] && kill "$(cat "$pid")" 2>/dev/null; done
     rm -rf "$WORK" "$JOB_DIR" "$CLAUDE_TMP/${PROBE:?}" "$HOME/.claude/ide/$PROBE" "$HOME/.cache/claude-sandbox/zz-probe-$$" "$READONLY_PROBE" \
         "$CLOSED_SOCKETS" "$OPEN_SOCKET" "$JETBRAINS_PROBE" "$APP_SUPPORT_PROBE" "$HOME_PROBE" "$HOME_PROBE.txt" "$HOME/.claude/backups/$PROBE" "$HOME/$PROBE-equal" "$HOME/$PROBE-linked" "$HOME/$PROBE-glob" \
-        "$HOME/$PROBE-credequal" "$HOME/$PROBE-creddir" "$HOME/.config/claude-code-sandbox/$PROBE" "$HOME/$PROBE-config" "$HOME/$PROBE-cfgopened"
+        "$HOME/$PROBE-credequal" "$HOME/$PROBE-creddir" "$HOME/.config/claude-code-sandbox/$PROBE" "$HOME/$PROBE-config" "$HOME/$PROBE-cfgopened" "$HOME/.claude/$PROBE-shared" "$HOME/.claude/$PROBE-private"
 }
 trap cleanup EXIT
 
@@ -588,6 +588,16 @@ check "the folder's settings add to the policy" "readable" \
     "$(config_call "$CONFIG" config "cat $(printf %q "$HOME/$PROBE-cfgopened/file") >/dev/null 2>&1 && echo readable || echo blocked")"
 check "and the suite's own developer file adds nothing there" "blocked" \
     "$(config_call "$CONFIG" config "cat $(printf %q "$HOME_PROBE/marker") >/dev/null 2>&1 && echo readable || echo blocked")"
+# ~/.claude, the default folder, is another account's there: closed, apart from what the folder links
+# into it, as claude-code-accounts links CLAUDE.md and skills.
+mkdir -p "$HOME/.claude/$PROBE-shared" && echo x > "$HOME/.claude/$PROBE-shared/file" && echo x > "$HOME/.claude/$PROBE-private" &&
+    ln -s "$HOME/.claude/$PROBE-shared" "$CONFIG/shared" || exit 1
+check "the default folder is closed to a session of another folder" "blocked" \
+    "$(config_call "$CONFIG" config "cat $(printf %q "$HOME/.claude/$PROBE-private") >/dev/null 2>&1 && echo readable || echo blocked")"
+check "apart from what the folder links into it" "readable" \
+    "$(config_call "$CONFIG" config "cat $(printf %q "$CONFIG/shared/file") >/dev/null 2>&1 && echo readable || echo blocked")"
+check "while a session of the default folder reads it" "readable" \
+    "$(bash_call "cat $(printf %q "$HOME/.claude/$PROBE-private") >/dev/null 2>&1 && echo readable || echo blocked")"
 check "a call from another configuration folder is refused by that folder's helper" "serves the Claude Code configuration folder $CONFIG" \
     "$(config_call "$HOME/.claude" config 'echo ran')"
 mkdir -p "$REPO/.claude-config"

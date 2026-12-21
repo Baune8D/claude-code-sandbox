@@ -13,6 +13,7 @@ import {
   exclusionPatterns,
   expandHome,
   extraRules,
+  forConfigDir,
   injectRules,
   policyProblem,
   projectSettingsFiles,
@@ -265,6 +266,61 @@ describe('the Claude Code configuration folder', () => {
   it('is where a relative path in the developer settings starts from', () => {
     const merged = withDeveloperSettings(POLICY, { sandbox: { filesystem: { allowRead: ['notes'] } } }, HOME, dir);
     assert.equal(merged.sandbox?.filesystem?.allowRead?.at(-1), `${dir}/notes`);
+  });
+
+  describe("and ~/.claude, the default folder, another account's", () => {
+    const check = { home: HOME, resolve: (p: string) => p, resolveTarget: (p: string) => p };
+    const linked = [`${HOME}/.claude/skills/shared`, `${HOME}/.claude/CLAUDE.md`];
+    // As the helper builds it: the policy moved to the folder, and what the folder links into ~/.claude.
+    const under = () => buildConfig(forConfigDir(POLICY, dir, HOME), { cwd: '/var/empty', home: HOME, configDir: dir, linked });
+
+    it('is closed to reads under another folder, as a denyRead entry that an allowRead inside it opens again', () => {
+      assert.deepEqual(under().config.filesystem.denyRead.at(-1), { path: `${HOME}/.claude`, literal: true });
+      assert.notEqual(readRefusal(under(), `${HOME}/.claude/projects/p/s.jsonl`, check), null);
+      assert.notEqual(readRefusal(under(), `${HOME}/.claude/settings.json`, check), null);
+    });
+
+    it('keeps open what the folder links into it, and the folder itself', () => {
+      assert.equal(readRefusal(under(), `${HOME}/.claude/skills/shared/SKILL.md`, check), null);
+      assert.equal(readRefusal(under(), `${HOME}/.claude/CLAUDE.md`, check), null);
+      assert.notEqual(readRefusal(under(), `${HOME}/.claude/skills/other/SKILL.md`, check), null);
+      assert.equal(readRefusal(under(), `${dir}/history.jsonl`, check), null);
+    });
+
+    it("is left as the policy has it when it is the session's folder", () => {
+      const own = buildConfig(POLICY, { cwd: '/var/empty', home: HOME });
+      assert.equal(own.config.filesystem.denyRead.some(entry => typeof entry !== 'string' && entry.path === `${HOME}/.claude`), false);
+      assert.equal(readRefusal(own, `${HOME}/.claude/projects/p/s.jsonl`, check), null);
+    });
+  });
+
+  describe('forConfigDir', () => {
+    const policy: SandboxSettings = {
+      sandbox: {
+        credentials: { files: [{ mode: 'deny', path: '~/.claude/ide' }, { mode: 'deny', path: '~/.claude.json' }] },
+        filesystem: {
+          allowRead: ['~/.claude', '~/Code', '~/.claude-other'],
+          denyRead: ['/Users', `${HOME}/.claude/daemon`],
+          denyWrite: ['~/.claude/settings.json'],
+        },
+      },
+    };
+
+    it("moves what the policy says of ~/.claude to the session's folder", () => {
+      const moved = forConfigDir(policy, dir, HOME);
+      const fs = moved.sandbox?.filesystem ?? {};
+      const files = moved.sandbox?.credentials?.files;
+      assert.deepEqual(fs.allowRead, [dir, '~/Code', '~/.claude-other']);
+      assert.deepEqual(fs.denyRead, ['/Users', `${dir}/daemon`]);
+      assert.deepEqual(fs.denyWrite, [`${dir}/settings.json`]);
+      assert.deepEqual(files, [{ mode: 'deny', path: `${dir}/ide` }, { mode: 'deny', path: '~/.claude.json' }]);
+    });
+
+    it('leaves the policy as it is for ~/.claude, and the policy it was given untouched', () => {
+      assert.equal(forConfigDir(policy, `${HOME}/.claude`, HOME), policy);
+      forConfigDir(policy, dir, HOME);
+      assert.deepEqual(policy.sandbox?.filesystem?.allowRead, ['~/.claude', '~/Code', '~/.claude-other']);
+    });
   });
 
   describe('configDirProblem', () => {

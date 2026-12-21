@@ -109,6 +109,9 @@ check "under CLAUDE_CONFIG_DIR, it names that folder's settings as where the add
 # shellcheck disable=SC2088  # the text the model reads, not a path to expand
 check "and lists what they add" has "$IN_CONFIG" "~/from-config,"
 check "and names that folder's jobs folder as writable" has "$IN_CONFIG" "and in \$TMPDIR and $WORK/config/jobs, wherever"
+# shellcheck disable=SC2088  # the text the model reads, not a path to expand
+check "and says ~/.claude, another account's, stays closed apart from what the folder links" has "$IN_CONFIG" "~/.claude, the default one, belongs to another account"
+check "which a session of the default folder is not told" lacks "$CONTEXT" "belongs to another account"
 # A configuration folder where commands may write is one whose settings a command could have written.
 mkdir -p "$WORK/writable/config"
 IN_WRITABLE=$(env -u CC_SANDBOX_USER_SETTINGS CLAUDE_CONFIG_DIR="$WORK/writable/config" CLAUDE_ENV_FILE="$WORK/writable-env" bash "$ROOT/hooks/session-context.sh" | jq -r .hookSpecificOutput.additionalContext)

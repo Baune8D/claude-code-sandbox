@@ -211,7 +211,9 @@ export function socketProblem(socket: string, config: SandboxRuntimeConfig, home
 // what runs outside the sandbox. Nor can the paths in protect, the installed copy and the user's
 // policy folder, whose code and policy decide what the sandbox allows; they can be read, so that
 // nosandbox runs, as a refusal, where it is not a call's first word, and Claude can read the policy.
-// configDir is opened for reading and its own files closed, see claudeCodeFiles.
+// configDir is opened for reading and its own files closed, see claudeCodeFiles. Under another
+// configuration folder than ~/.claude, ~/.claude is closed to reads, and linked, what the folder
+// links into it (linkedIntoDefault in host.ts), is opened again.
 export function buildConfig(
   policy: SandboxSettings,
   {
@@ -221,8 +223,18 @@ export function buildConfig(
     tmpDir,
     protect = [],
     configDir = join(home, '.claude'),
+    linked = [],
     real = (p: string) => p,
-  }: { cwd: string; home: string; helperFolder?: string; tmpDir?: string; protect?: readonly string[]; configDir?: string; real?: (p: string) => string },
+  }: {
+    cwd: string;
+    home: string;
+    helperFolder?: string;
+    tmpDir?: string;
+    protect?: readonly string[];
+    configDir?: string;
+    linked?: readonly string[];
+    real?: (p: string) => string;
+  },
 ): BuiltConfig {
   const sb = policy.sandbox ?? {};
   const fs = sb.filesystem ?? {};
@@ -230,7 +242,7 @@ export function buildConfig(
   const deny = policy.permissions?.deny ?? [];
   const closedPorts = net.deniedLocalPorts ?? [];
 
-  const claude = claudeCodeFiles(configDir);
+  const claude = claudeCodeFiles(configDir, home);
   const helperWrites = [...claude.write, ...(tmpDir ? [tmpDir] : [])];
   const writeRoots = [...(fs.allowWrite ?? []).filter(p => !/[*?[]/.test(p)).map(p => expandHome(p, home)), ...helperWrites];
   const under = (p: string, root: string) => root === '/' || p === root || p.startsWith(`${root}/`);
@@ -253,8 +265,8 @@ export function buildConfig(
       // sandbox-runtime's own switch for .git/config, which git writes for `push -u`, a branch's
       // upstream and remotes. It is read from the configuration sandbox-runtime is set up with.
       allowGitConfig: true,
-      denyRead: [...(fs.denyRead ?? []), ...ruleTargets(deny, 'Read')],
-      allowRead: [...(fs.allowRead ?? []), ...claude.read.map(literal), ...protect.map(literal)],
+      denyRead: [...(fs.denyRead ?? []), ...ruleTargets(deny, 'Read'), ...claude.closed.map(literal)],
+      allowRead: [...(fs.allowRead ?? []), ...claude.read.map(literal), ...linked.map(literal), ...protect.map(literal)],
       allowWrite: [...(fs.allowWrite ?? []), ...helperWrites.map(literal)],
       denyWrite: [
         ...(fs.denyWrite ?? []),
@@ -283,16 +295,37 @@ export function buildConfig(
 // the shell snapshots Claude Code sources before every Bash call among it; its login file and
 // backups are closed to reads, as credential files, so that no allowRead opens them; its settings,
 // remote settings, login file and plugins are closed to writes; and its jobs folder, where Claude
-// Code restarts a background session from, is opened for writing. The policy's own ~/.claude
-// entries stay, for folders that another configuration folder links into ~/.claude.
-export function claudeCodeFiles(configDir: string): { read: string[]; denyRead: string[]; denyWrite: string[]; write: string[] } {
+// Code restarts a background session from, is opened for writing. Under another folder, ~/.claude,
+// the default folder, is another account's and is closed to reads, as a denyRead entry, so that an
+// allowRead inside it, such as what the folder links into it, opens that part again.
+export function claudeCodeFiles(
+  configDir: string,
+  home: string,
+): { read: string[]; denyRead: string[]; denyWrite: string[]; write: string[]; closed: string[] } {
   const at = (name: string) => join(configDir, name);
+  const defaultDir = join(home, '.claude');
   return {
     read: [configDir],
     denyRead: [at('.claude.json'), at('backups')],
     denyWrite: [at('settings.json'), at('remote-settings.json'), at('.claude.json'), at('plugins')],
     write: [at('jobs')],
+    closed: configDir === defaultDir ? [] : [defaultDir],
   };
+}
+
+// The policy with its paths under ~/.claude moved to the session's configuration folder, so that what
+// the policy says of ~/.claude it says of the folder a session runs under. The developer's settings
+// are not moved: there a path means what it says, so that one can open part of ~/.claude again.
+export function forConfigDir(policy: SandboxSettings, configDir: string, home: string): SandboxSettings {
+  const defaultDir = join(home, '.claude');
+  if (configDir === defaultDir) return policy;
+  const move = (p: string) => (p === '~/.claude' || p === defaultDir ? configDir : p.startsWith('~/.claude/') ? join(configDir, p.slice('~/.claude/'.length)) : p.startsWith(`${defaultDir}/`) ? join(configDir, p.slice(defaultDir.length + 1)) : p);
+  const moved = structuredClone(policy);
+  const fs = moved.sandbox?.filesystem;
+  if (fs) for (const key of ['allowRead', 'allowWrite', 'denyRead', 'denyWrite'] as const) if (fs[key]) fs[key] = fs[key].map(move);
+  const files = moved.sandbox?.credentials?.files;
+  if (files) for (const file of files) file.path = move(file.path);
+  return moved;
 }
 
 // The Claude Code configuration folder a session runs under: CLAUDE_CONFIG_DIR, as Claude Code
@@ -308,7 +341,7 @@ export function configDirOf(value: string | undefined, home: string): string {
 // policy is the policy without the developer's settings, which the folder itself would supply.
 export function configDirProblem(policy: SandboxSettings, configDir: string, check: FileCheck): string | null {
   if (!configDir.startsWith('/')) return `CLAUDE_CONFIG_DIR is ${configDir}, which is not an absolute path`;
-  const built = buildConfig(policy, { cwd: '/var/empty', home: check.home, configDir: join(check.home, '.claude') });
+  const built = buildConfig(policy, { cwd: '/var/empty', home: check.home });
   const settings = join(configDir, 'settings.json');
   if (writeRefusal(built, settings, check) === null) {
     return `the Claude Code configuration folder ${configDir} lies where sandboxed commands may write, so its settings.json could have been written by one`;

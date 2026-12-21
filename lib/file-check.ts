@@ -14,7 +14,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { configDir, message, protectedPaths, readPolicy, resolvedDenyWithCase, resolvedTargetWithCase, resolvedWithCase } from './host.ts';
+import { configDir, linkedIntoDefault, message, protectedPaths, readPolicy, resolvedDenyWithCase, resolvedTargetWithCase, resolvedWithCase } from './host.ts';
 import { buildConfig, readRefusal, searchRefusal, writeRefusal } from './policy.ts';
 
 const HOME = homedir();
@@ -71,7 +71,7 @@ try {
   if (typeof path !== 'string') refuse('The sandbox could not check this call: it names no file or folder', unchecked);
   // What a command may reach does not depend on the folder it starts in, so the configuration is
   // built for one no one can write, as the helper's is for the session.
-  const built = buildConfig(readPolicy(CONFIG_DIR), { cwd: '/var/empty', home: HOME, helperFolder: process.argv[2], protect: protectedPaths(), configDir: CONFIG_DIR });
+  const built = buildConfig(readPolicy(CONFIG_DIR), { cwd: '/var/empty', home: HOME, helperFolder: process.argv[2], protect: protectedPaths(), configDir: CONFIG_DIR, linked: linkedIntoDefault(CONFIG_DIR) });
   // Entries and the path with their folders' own letter case. The path and a deny follow every
   // link in them, and an allow every link but one to a folder above it, which would widen it.
   const check = { home: HOME, resolve: resolvedWithCase, resolveDeny: resolvedDenyWithCase, resolveTarget: resolvedTargetWithCase };

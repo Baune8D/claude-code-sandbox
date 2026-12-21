@@ -38,7 +38,7 @@ import { fileURLToPath } from 'node:url';
 import { COMMAND_TEXT_VAR, commandText } from './command-text.ts';
 import { answers, startDetached } from './daemon-process.ts';
 import { Passes, decide } from './decide.ts';
-import { configDir, gitRepository, message, protectedPaths, readPolicy, real, resolved, userSettingsFile } from './host.ts';
+import { configDir, gitRepository, linkedIntoDefault, message, protectedPaths, readPolicy, real, resolved, userSettingsFile } from './host.ts';
 import {
   type GitRepository,
   type SandboxSettings,
@@ -122,7 +122,7 @@ function exclusions(policy: SandboxSettings, cwd: string, git: GitRepository | n
 // sandbox-runtime is set up once from a configuration for a folder no one can write, since every
 // filesystem field a call leaves unset falls back to it. Each call sets its own filesystem fields.
 function sessionConfig(policy: SandboxSettings) {
-  return buildConfig(policy, { cwd: '/var/empty', home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect: protectedPaths(), configDir: CONFIG_DIR }).config;
+  return buildConfig(policy, { cwd: '/var/empty', home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect: protectedPaths(), configDir: CONFIG_DIR, linked: linkedIntoDefault(CONFIG_DIR) }).config;
 }
 
 // What the helper set sandbox-runtime up with apart from the filesystem, which each call sets
@@ -274,7 +274,7 @@ async function wrap(req: WrapRequest, { dryRun = false } = {}): Promise<string[]
   return oneAtATime(async () => {
     process.chdir(req.cwd);
     const protect = protectedPaths();
-    const { config, openRoots, policyWriteDenies, closedPorts } = buildConfig(policy, { cwd: req.cwd, home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect, configDir: CONFIG_DIR, real });
+    const { config, openRoots, policyWriteDenies, closedPorts } = buildConfig(policy, { cwd: req.cwd, home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect, configDir: CONFIG_DIR, linked: linkedIntoDefault(CONFIG_DIR), real });
     const { argv } = await SandboxManager.wrapWithSandboxArgv(req.command, req.shell, { filesystem: config.filesystem });
     const last = argv.length - 1;
     // sandbox-runtime names paths with links resolved, /private/var for /var among them.

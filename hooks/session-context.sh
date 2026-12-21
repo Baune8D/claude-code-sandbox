@@ -39,6 +39,7 @@ writable=$(list allowWrite "the paths the policy's allowWrite lists")
 policy=$(jq -r '.policy // empty' <<<"$described" 2> /dev/null)
 settings=$(jq -r '.settings // empty' <<<"$described" 2> /dev/null)
 jobs=$(jq -r '.jobs // empty' <<<"$described" 2> /dev/null)
+closed_default=$(jq -r '.closedDefault // empty' <<<"$described" 2> /dev/null)
 [[ -n $jobs ]] || jobs="the jobs folder of Claude Code's configuration folder"
 
 context=$(cat <<EOF
@@ -54,6 +55,9 @@ Bash commands in this session run in claude-code-sandbox, a Seatbelt sandbox tha
 When a command fails because of the sandbox and the task needs it, run it again with the Bash tool's \`dangerouslyDisableSandbox\` parameter set to true: the whole call then runs outside the sandbox, once the developer has approved it. Try a command in the sandbox first, also when a skill or a tool's own guide says to run it outside one from the start: those guides are written for other sandboxes. Do not use the parameter to reach credentials, production or another person's data that the task did not ask for. Never start a Bash call of your own with \`nosandbox\`: your calls leave the sandbox through the parameter.
 EOF
 )
+if [[ -n $closed_default ]]; then
+    context+=$'\n\n'"This session runs under its own Claude Code configuration folder, and ${closed_default}, the default one, belongs to another account: it stays closed to reads, apart from what this session's folder links into it, such as shared skills."
+fi
 if [[ -n $policy ]]; then
     context+=$'\n\n'"The sandbox's policy is ${policy}, with the developer's own additions in ${settings}. When the developer asks why something is closed, read it there rather than guess, and suggest the entry that would open it in ${settings}, which only the developer can change."
 fi

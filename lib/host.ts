@@ -2,11 +2,11 @@
 // settings, the repository a folder is in, and paths as Seatbelt matches them.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type GitRepository, type SandboxSettings, configDirOf, configDirProblem, policyProblem, withDeveloperSettings } from './policy.ts';
+import { type GitRepository, type SandboxSettings, configDirOf, configDirProblem, forConfigDir, policyProblem, withDeveloperSettings } from './policy.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -72,7 +72,39 @@ export function readPolicy(dir: string): SandboxSettings {
   } catch {
     // No settings of the developer's own.
   }
-  return withDeveloperSettings(policy, developer, homedir(), dir);
+  return withDeveloperSettings(forConfigDir(policy, dir, homedir()), developer, homedir(), dir);
+}
+
+// What a configuration folder other than ~/.claude links into ~/.claude, which the sandbox closes
+// under another folder: the real paths that the links directly in the folder, and in its skills
+// folder, lead to, where they lie inside ~/.claude; a link to all of it opens nothing. An account set up to share CLAUDE.md, agents and
+// skills with the default one links them so, and keeps them readable that way. A link elsewhere opens
+// nothing; the policy decides there. Neither sandboxed commands nor Claude's tools can make a link
+// in the folder.
+export function linkedIntoDefault(dir: string): string[] {
+  const defaultDir = join(homedir(), '.claude');
+  if (dir === defaultDir) return [];
+  const within = [defaultDir, real(defaultDir)];
+  const found = new Set<string>();
+  for (const folder of [dir, join(dir, 'skills')]) {
+    let names: string[];
+    try {
+      names = readdirSync(folder);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const path = join(folder, name);
+      try {
+        if (!lstatSync(path).isSymbolicLink()) continue;
+        const target = realpathSync(path);
+        if (within.some(root => target.startsWith(`${root}/`))) found.add(target);
+      } catch {
+        // A link that leads nowhere opens nothing.
+      }
+    }
+  }
+  return [...found];
 }
 
 // A link resolved where the path exists, and the path as given where it does not.

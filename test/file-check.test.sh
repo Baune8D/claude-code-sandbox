@@ -226,6 +226,17 @@ exactly "the folder can be read, though the policy closes the home folder" "exit
 exits "but not its login file" 2 "$(in_config "$(input Read "$CONFIG/.claude.json")")"
 exits "nor its backups" 2 "$(in_config "$(input Read "$CONFIG/backups/x.json")")"
 exits "and its settings cannot be written" 2 "$(in_config "$(input Write "$CONFIG/settings.json")")"
+# Under another folder, ~/.claude is another account's and closed, apart from what the folder links
+# into it, as claude-code-accounts links CLAUDE.md and skills.
+mkdir -p "$FAKE_HOME/.claude/skills/shared" "$FAKE_HOME/.claude/skills/other" "$CONFIG/skills"
+echo x > "$FAKE_HOME/.claude/CLAUDE.md"
+ln -s "$FAKE_HOME/.claude/CLAUDE.md" "$CONFIG/CLAUDE.md"
+ln -s "$FAKE_HOME/.claude/skills/shared" "$CONFIG/skills/shared"
+exits "a transcript of the default folder cannot be read" 2 "$(in_config "$(input Read "$FAKE_HOME/.claude/projects/p/s-1.jsonl")")"
+exits "nor a skill there the folder does not link" 2 "$(in_config "$(input Read "$FAKE_HOME/.claude/skills/other/SKILL.md")")"
+exactly "while a skill the folder links can, through the link" "exit 0" "$(in_config "$(input Read "$CONFIG/skills/shared/SKILL.md")")"
+exactly "and the linked CLAUDE.md" "exit 0" "$(in_config "$(input Read "$CONFIG/CLAUDE.md")")"
+exactly "and the default folder stays readable in a session of its own" "exit 0" "$(file_check "$(input Read "$FAKE_HOME/.claude/projects/p/s-1.jsonl")")"
 out=$(CLAUDE_CONFIG_DIR="$APP/.claude-config" file_check "$(input Read "$APP/a")")
 check "a configuration folder where commands may write is refused, since a command could have written its settings" "lies where sandboxed commands may write" "$out"
 exits "with exit 2" 2 "$out"

@@ -279,8 +279,13 @@ sandbox follows the folder of each session:
     credential files;
   - its `settings.json`, `remote-settings.json`, `.claude.json` and `plugins` are closed to writes;
   - its `jobs` is open for writing.
-
-  The policy's own `~/.claude` entries stay, for the folders an account links into `~/.claude`.
+- **`~/.claude`, the default folder,** is another account's under any other folder. It is closed to
+  reads, apart from what the folder links into it, directly or in its `skills` folder: an account
+  that shares `CLAUDE.md`, `agents` and skills with the default one by links, as claude-code-accounts
+  sets one up, keeps them readable, while the default account's transcripts, history and settings
+  stay closed. What the policy says of `~/.claude` it says of the session's folder. In your own
+  settings a path means what it says, so `allowRead: ["~/.claude/commands"]` there opens that part
+  of the default folder again.
 - **The file check:** Claude's tools may write the folder's plans, memory, `CLAUDE.md`, skills,
   agents and commands.
 - **The helper:** each folder has a helper of its own, on a socket named after the folder. Two
@@ -328,7 +333,8 @@ Code's own settings with one change, since one key is this sandbox's own:
   - the configuration git, gh, Docker and SSH need: `~/.gitconfig`, `~/.config/git`'s config,
     attributes and ignore files, `~/.config/gh`, `~/.docker`, and `~/.ssh/config` and
     `~/.ssh/known_hosts`, but no private key;
-  - `~/.claude` and `~/Library/Keychains`.
+  - `~/Library/Keychains`, and the session's Claude Code configuration folder, `~/.claude` unless
+    `CLAUDE_CONFIG_DIR` names another, see [Several accounts](#several-accounts).
 - **Writing** is open in the folders code lives in, the tool caches, `/tmp` and the per-user
   temporary folders. Below the folder a call starts in, the helper also opens what
   sandbox-runtime closes of its own and developers need, see
@@ -340,7 +346,8 @@ Code's own settings with one change, since one key is this sandbox's own:
     - publishing credentials that builds do not read: Cargo's `~/.cargo/credentials.toml` and
       Maven's `~/.m2/settings-security.xml`;
     - Terraform's `~/.terraform.d`, and shell histories;
-    - Claude Code's `~/.claude.json` and `~/.claude/backups`;
+    - Claude Code's login file `~/.claude.json`, and the configuration folder's login file and
+      backups;
     - JetBrains IDEs' data sources, which can hold database passwords;
     - the simulators' app data;
   - in `denyWrite`, configuration that would change what runs outside the sandbox or with whose
@@ -549,7 +556,8 @@ Opened, where Claude Code's sandbox has no key for it:
   closed.
 - **`.git/config`**, through sandbox-runtime's own `allowGitConfig`, which Claude Code does not
   pass on. git writes it for `push -u`.
-- **`~/.claude/jobs`**, where Claude Code restarts a background session from.
+- **The jobs folder of the session's configuration folder**, where Claude Code restarts a background
+  session from.
 
 Closed, where Claude Code's sandbox leaves it open:
 
