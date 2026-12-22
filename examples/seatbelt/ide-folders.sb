@@ -1,6 +1,6 @@
 ; JetBrains' and VS Code's project folders, which sandbox-runtime closes below the folder a call
 ; starts in, and which IDE-generated and tracked files live in. WRITABLE_CWD keeps them closed in a
-; checkout allowWrite does not open, see git.sb.
+; checkout commands may not write, see git.sb.
 (allow file-write* file-write-create file-write-unlink
   (require-all (subpath WRITABLE_CWD) (regex #"/\.idea(/.*)?$"))
   (require-all (subpath WRITABLE_CWD) (regex #"/\.vscode(/.*)?$")))

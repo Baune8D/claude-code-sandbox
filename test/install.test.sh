@@ -87,6 +87,7 @@ check "and the INSTALLED file" "local " "$(cat "$DEST/INSTALLED")"
 check "and links claude-sandbox where it can be run by its name" "$DEST/bin/claude-sandbox" "$(readlink "$WORK/linked-bin/claude-sandbox")"
 check "saying the folder is not on PATH" "$WORK/linked-bin, which is not on PATH" "$out"
 check "through which it runs, and names its version" "version:           $(jq -r .version "$ROOT/package.json"), in " "$(HOME="$FAKE_HOME" "$WORK/linked-bin/claude-sandbox" status "$WORK/repo" 2>&1)"
+check "and none of the notes git ignores" "absent" "$(compgen -G "$DEST/*.local.md" > /dev/null && echo present || echo absent)"
 check "and no tests" "absent" "$([[ -e $DEST/test ]] && echo present || echo absent)"
 exactly "under Apple's bash, it ends by saying to install bash 5 with Homebrew" \
     "install-sandbox: bash on PATH is /bin/bash 3.2, but the sandbox needs bash 5: install it with 'brew install bash'" \

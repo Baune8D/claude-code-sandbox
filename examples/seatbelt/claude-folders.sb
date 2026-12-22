@@ -2,7 +2,7 @@
 ; folder a call starts in, and making .claude there. The sandbox closes, after every profile, the
 ; project's .claude/settings.json and settings.local.json, and those of the repository a call starts
 ; in, and keeps the .claude above them from being made or moved: so this opens .claude folders deeper
-; down, such as a package's. WRITABLE_CWD keeps these closed in a checkout allowWrite does not open,
+; down, such as a package's. WRITABLE_CWD keeps these closed in a checkout commands may not write,
 ; see git.sb.
 (allow file-write* file-write-create file-write-unlink
   (require-all (subpath WRITABLE_CWD) (regex #"/\.claude/(commands|agents)(/.*)?$"))

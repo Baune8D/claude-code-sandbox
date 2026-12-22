@@ -115,7 +115,7 @@ trap 'exit 1' INT TERM
 
 if [ -n "${CC_SANDBOX_INSTALL_SOURCE:-}" ]; then
     mkdir "$new"
-    (cd "$CC_SANDBOX_INSTALL_SOURCE" && /usr/bin/tar -cf - --exclude node_modules --exclude test --exclude .git --exclude .github .) > "$work/source.tar"
+    (cd "$CC_SANDBOX_INSTALL_SOURCE" && /usr/bin/tar -cf - --exclude node_modules --exclude test --exclude .git --exclude .github --exclude '*.local.md' .) > "$work/source.tar"
     /usr/bin/tar -xf "$work/source.tar" -C "$new"
     version="local $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 else

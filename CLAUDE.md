@@ -5,6 +5,10 @@ A Seatbelt sandbox for Claude Code on macOS that replaces Claude Code's built-in
 and the file check work, how the configuration is read from Claude Code's settings layers, and
 what it depends on.
 
+If `NOTES.local.md` exists, read it too. It holds the developer's own notes on this project, which
+git ignores: nothing from it goes into a file that is checked in, a commit message, a release or an
+issue.
+
 ## What the sandbox is for
 
 It is a guard rail, not containment. It keeps Claude away from the developer's credentials,
@@ -93,11 +97,11 @@ Hold every change against these:
   `lib/policy.ts`), so only the developer changes what the sandbox allows. The closing is by path,
   so the project's `.claude` and both files must be real, not links (`linkedProjectSettings()` in
   `lib/host.ts`).
-- **The project is open by default, and only the project.** A trusted project, its main checkout and
-  its worktrees are read and written without an entry (`projectFolders()` in `lib/host.ts`), never the
-  home folder or the configuration folder. A worktree counts only when its own `.git` file confirms
-  git's entry, which a command can forge. Nothing is inferred from the folder a call starts in: the
-  rest is the configuration's `allowWrite`.
+- **The project is open by default, and only the project.** A trusted project, its main checkout
+  and its worktrees are read and written without an entry (`projectFolders()` in `lib/host.ts`),
+  never the home folder or the configuration folder. A worktree counts only when its own `.git`
+  file confirms git's entry, which a command can forge. Nothing is inferred from the folder a call
+  starts in: the rest is the configuration's `allowWrite`.
 - **Writes that later run outside the sandbox are accepted.** A sandboxed command can write hooks,
   git's configuration, npm scripts and MCP servers. Add no protections for that. The project's
   settings files are the one exception, because they decide what the sandbox itself allows.
@@ -112,10 +116,9 @@ Hold every change against these:
   `remote-settings.json` and `~/.claude.json`, are closed to writes (`configFolderFiles()` in
   `lib/policy.ts`). Under another folder, what it links into `~/.claude` is read through the links
   (`linkedIntoDefault()` in `lib/host.ts`), its `ide` link apart; the rest of `~/.claude` is the
-  configuration's. The sandbox takes no
-  settings from a folder whose `settings.json` commands could write, judged with and without that
-  file's own entries (`configDirProblem()`): `CLAUDE_CONFIG_DIR` comes from the environment, which
-  a repository can reach.
+  configuration's. The sandbox takes no settings from a folder whose `settings.json` commands could
+  write, judged with and without that file's own entries (`configDirProblem()`):
+  `CLAUDE_CONFIG_DIR` comes from the environment, which a repository can reach.
 
 ## The guard and the file check
 
@@ -126,14 +129,13 @@ Hold every change against these:
   does match by text, but a miss there only keeps a call in the sandbox.
 - **`bin/claude-sandbox-file-check` is part of what the sandbox allows**, not a fault detector, so
   keep it out of the guard. It decides from the settings layers alone, reads no Seatbelt profile,
-  and refuses a call it cannot check.
-  Keep it simple: it checks the one absolute path a tool names, as given, and expands, joins and
-  parses nothing of the tool's input.
+  and refuses a call it cannot check. Keep it simple: it checks the one absolute path a tool names,
+  as given, and expands, joins and parses nothing of the tool's input.
 - **The file check may refuse more than the sandbox, never less, by the settings keys.** What a
   Seatbelt profile closes is the one exception, and the README says to close a path to both with
   the settings keys. A finding where it lets a tool reach what the settings close to commands is
-  fixed. A finding where it only refuses more, for a
-  shape of entry no example has, is left as it is.
+  fixed. A finding where it only refuses more, for a shape of entry no example has, is left as it
+  is.
 
 ## Workflow
 
@@ -142,9 +144,8 @@ Hold every change against these:
 - Only push, tag, publish or edit GitHub releases when asked.
 - Commit messages must be accurate. If one turns out to be wrong before it is pushed, reword it,
   replaying the commits and checking that the tree is unchanged. Never rewrite pushed history.
-- A change to an example profile, the merge rules or an example updates the README section that explains
-  it, in the same commit.
-
+- A change to an example profile, the merge rules or an example updates the README section that
+  explains it, in the same commit.
 - **A release** bumps `version` in `package.json` and `package-lock.json`, runs all three suites on a
   Mac, and is a GitHub release at the tag `v<version>`, which CI checks. `claude-sandbox update`, the
   notice and `sandbox.minimumVersion` compare that version, so it is three numbers and nothing else.
@@ -160,8 +161,8 @@ Hold every change against these:
 - The suites need bash 5. They give the helper a socket, managed and user settings and a trust
   record of their own, and never touch the developer's running helpers.
 - An installed copy ignores `CC_SANDBOX_SOCKET`, `CC_SANDBOX_DAEMON`, `CC_SANDBOX_USER_SETTINGS`,
-  `CC_SANDBOX_MANAGED_DIR`, `CC_SANDBOX_CLAUDE_JSON` and `CC_SANDBOX_UPDATE_FILE`, since a repository's settings could set
-  them too. Keep it that way
-  for any new test variable that could move what the sandbox reads.
+  `CC_SANDBOX_MANAGED_DIR`, `CC_SANDBOX_CLAUDE_JSON` and `CC_SANDBOX_UPDATE_FILE`, since a
+  repository's settings could set them too. Keep it that way for any new test variable that could
+  move what the sandbox reads.
 - A Unix socket path holds at most 104 bytes on macOS. The suites' homes under `$TMPDIR` leave
   little room, so keep the socket's folder name short.
