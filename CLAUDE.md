@@ -93,8 +93,11 @@ Hold every change against these:
   `lib/policy.ts`), so only the developer changes what the sandbox allows. The closing is by path,
   so the project's `.claude` and both files must be real, not links (`linkedProjectSettings()` in
   `lib/host.ts`).
-- **Where commands may write is the configuration's `allowWrite`.** Nothing is inferred from the
-  folder a call starts in.
+- **The project is open by default, and only the project.** A trusted project, its main checkout and
+  its worktrees are read and written without an entry (`projectFolders()` in `lib/host.ts`), never the
+  home folder or the configuration folder. A worktree counts only when its own `.git` file confirms
+  git's entry, which a command can forge. Nothing is inferred from the folder a call starts in: the
+  rest is the configuration's `allowWrite`.
 - **Writes that later run outside the sandbox are accepted.** A sandboxed command can write hooks,
   git's configuration, npm scripts and MCP servers. Add no protections for that. The project's
   settings files are the one exception, because they decide what the sandbox itself allows.

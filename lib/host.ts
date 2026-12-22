@@ -5,7 +5,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type GitRepository, type Profile, type SandboxSettings, configDirOf, configDirProblem, expandHome } from './policy.ts';
 import { type Layer, type Scope, layerProblem, mergeLayers, openReadsWarning, trustedBy } from './settings.ts';
@@ -86,6 +86,8 @@ export interface Effective {
   warnings: string[];
   // The Seatbelt profiles it names, read.
   profiles: Profile[];
+  // The project and its worktrees, which the sandbox opens itself.
+  folders: string[];
 }
 
 // The sandbox's configuration for a project of the configuration folder: the user's settings, the
@@ -136,7 +138,8 @@ export function readSettings(dir: string, project: string): Effective {
   }
   for (const file of managedFiles()) add('managed', file);
   const sources = layers.map(layer => ({ scope: layer.scope, file: layer.source }));
-  if (problems.length > 0) return { settings: {}, problem: problems.join('; '), sources, trusted, warnings: [], profiles: [] };
+  const refused = (problem: string): Effective => ({ settings: {}, problem, sources, trusted, warnings: [], profiles: [], folders: [] });
+  if (problems.length > 0) return refused(problems.join('; '));
   const bases = { home, configDir: dir, project };
   const settings = mergeLayers(layers, bases);
   // The folder's settings.json must be closed to commands both by the configuration as it stands and
@@ -146,25 +149,81 @@ export function readSettings(dir: string, project: string): Effective {
     bases,
   );
   const dirProblem = configDirProblem(settings, dir, MAC_CHECK()) ?? configDirProblem(withoutOwn, dir, MAC_CHECK());
-  if (dirProblem) return { settings: {}, problem: dirProblem, sources, trusted, warnings: [], profiles: [] };
+  if (dirProblem) return refused(dirProblem);
+  const opened = trusted ? projectFolders(project, dir) : { folders: [], problem: null };
+  if (opened.problem) return refused(opened.problem);
   const profiles: Profile[] = [];
   for (const entry of settings.sandbox?.seatbelt?.profiles ?? []) {
     const read = readProfile(expandHome(entry, home));
-    if (typeof read === 'string') return { settings: {}, problem: read, sources, trusted, warnings: [], profiles: [] };
+    if (typeof read === 'string') return refused(read);
     profiles.push(read);
   }
   const warnings: string[] = [];
   if (!trusted) {
     const waiting = projectSettingsFiles(project).filter(configuresSandbox);
-    if (waiting.length > 0) {
+    if (waiting.length > 0 || toplevel !== null) {
       warnings.push(
-        `Claude Code does not trust ${toplevel ?? project} yet, so the sandbox does not count ${waiting.join(' or ')}: open the project in an interactive Claude Code session once and accept the trust dialog, since claude -p records no trust`,
+        `Claude Code does not trust ${toplevel ?? project} yet, so the sandbox does not open its folder${waiting.length > 0 ? ` or count ${waiting.join(' or ')}` : ''}: open the project in an interactive Claude Code session once and accept the trust dialog, since claude -p records no trust`,
       );
     }
   }
   const open = openReadsWarning(settings);
   if (open) warnings.push(open);
-  return { settings, problem: null, sources, trusted, warnings, profiles };
+  return { settings, problem: null, sources, trusted, warnings, profiles, folders: opened.folders };
+}
+
+// The folders of a trusted project that the sandbox opens for reading and writing itself, links
+// resolved: the project, the main checkout of its repository and the repository's worktrees. Never
+// the home folder, one above it, or the configuration folder or one that leads to it, which would
+// open far more than a project. A configuration folder inside one of them refuses: a command of
+// another session could have written its settings.json.
+function projectFolders(project: string, configDir: string): { folders: string[]; problem: string | null } {
+  const holds = (folder: string, path: string) => folder === '/' || path === folder || path.startsWith(`${folder}/`);
+  const home = homedir();
+  const folders: string[] = [];
+  for (const folder of new Set([real(project), ...checkoutsOf(project)])) {
+    if (holds(folder, home) || holds(folder, real(home)) || folder === configDir || folder === real(configDir)) continue;
+    if (holds(folder, configDir)) return { folders: [], problem: `the Claude Code configuration folder ${configDir} lies where sandboxed commands may write, in the project ${folder}, so its settings.json could have been written by one` };
+    if (holds(folder, real(configDir))) continue;
+    folders.push(folder);
+  }
+  return { folders, problem: null };
+}
+
+// The main checkout and the linked worktrees of the project's repository. git lists a worktree in
+// the common folder, worktrees/<name>/gitdir, which a command can write, so one counts only when the
+// .git file in the worktree names that entry back: a command cannot put one in a folder it may not
+// write, and so cannot have the sandbox open that folder.
+function checkoutsOf(project: string): string[] {
+  const common = gitRepository(project)?.commonDir;
+  if (common === undefined) return [];
+  const found = basename(common) === '.git' ? [real(dirname(common))] : [];
+  const entries = join(common, 'worktrees');
+  let names: string[];
+  try {
+    names = readdirSync(entries);
+  } catch {
+    return found;
+  }
+  for (const name of names) {
+    try {
+      const entry = join(entries, name);
+      const file = resolve(entry, readFileSync(join(entry, 'gitdir'), 'utf8').trim());
+      if (basename(file) !== '.git' || !lstatSync(file).isFile()) continue;
+      const back = /^gitdir: (.+)$/.exec(readFileSync(file, 'utf8').trim())?.[1];
+      if (back !== undefined && real(resolve(dirname(file), back)) === real(entry)) found.push(real(dirname(file)));
+    } catch {
+      // A worktree that is gone opens nothing.
+    }
+  }
+  return found;
+}
+
+// The settings files that configure the sandbox or switch it on for a project: its own, and its main
+// checkout's, whose settings.local.json Claude Code applies in the worktrees too.
+export function closedSettings(project: string): string[] {
+  const common = gitRepository(project)?.commonDir;
+  return [...projectSettingsFiles(project), ...(common !== undefined && basename(common) === '.git' ? projectSettingsFiles(real(dirname(common))) : [])];
 }
 
 // A Seatbelt profile the configuration names, read, or why it cannot be used. One that is missing

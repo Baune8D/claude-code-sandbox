@@ -39,6 +39,10 @@ jq --arg writable "$WORK/writable" --arg seatbelt "$ROOT/examples/seatbelt" \
     '.sandbox.filesystem.allowWrite = ["~/Code", $writable] | .sandbox.filesystem.denyRead = ["/Users", "/Volumes"] | .sandbox.seatbelt.profiles |= map(sub("^\\./seatbelt"; $seatbelt))' \
     "$ROOT/examples/macos-developer.json" > "$WORK/managed/managed-settings.json"
 printf '{"sandbox": {"filesystem": {"allowWrite": ["~/work"]}}}\n' > "$WORK/user-settings.json"
+# Claude Code's record trusts the suite's project, which the sandbox then opens.
+PROJ_REAL=$(cd "$WORK/proj" && pwd -P)
+jq -n --arg p "$PROJ_REAL" '{projects: {($p): {hasTrustDialogAccepted: true}}}' > "$WORK/trusting.json"
+export CC_SANDBOX_CLAUDE_JSON="$WORK/trusting.json"
 export CC_SANDBOX_MANAGED_DIR="$WORK/managed" CC_SANDBOX_USER_SETTINGS="$WORK/user-settings.json"
 PROJ=$(cd "$WORK/proj" && pwd -P)
 SHORT_PROJ=${PROJ/#$HOME/\~}
@@ -72,7 +76,7 @@ check "it says to try a command in the sandbox first, whatever a tool's guide sa
 check "it names no folder of Claude Code's as writable that the configuration does not open" lacks "$WRITE_LINE" '/jobs'
 check "and TMPDIR, which sandbox-runtime opens" has "$WRITE_LINE" "and in \$TMPDIR, wherever"
 # shellcheck disable=SC2088  # the text the model reads, not a path to expand
-check "and in what allowWrite opens, the user's settings first, the lowest layer" has "$WRITE_LINE" "Writing is open in ~/work, ~/Code, $WORK/writable,"
+check "and in what allowWrite opens, the user's settings first, the lowest layer" has "$WRITE_LINE" "Writing is open in $PROJ_REAL, ~/work, ~/Code, $WORK/writable,"
 check "it says reading is closed where denyRead closes it" has "$CONTEXT" 'Reading is closed under /Users, /Volumes,'
 check "it no longer says the folder a command runs in is writable" lacks "$WRITE_LINE" "the checkout the command runs in"
 
@@ -147,7 +151,7 @@ check "a configuration that closes reads warns of nothing" lacks "$OUT" "systemM
 mkdir -p "$WORK/proj/.claude"
 printf '{"sandbox": {"filesystem": {"denyRead": ["/Users"]}}}\n' > "$WORK/proj/.claude/settings.json"
 UNTRUSTED=$(CC_SANDBOX_MANAGED_DIR="$WORK/unconfigured" CC_SANDBOX_CLAUDE_JSON="$WORK/no-claude.json" hook "$WORK/untrusted-env" | jq -r .hookSpecificOutput.additionalContext)
-check "with an untrusted project whose settings configure it, it warns that they do not count" has "$UNTRUSTED" "Claude Code does not trust $(cd "$WORK/proj" && pwd -P) yet, so the sandbox does not count $(cd "$WORK/proj" && pwd -P)/.claude/settings.json"
+check "with an untrusted project whose settings configure it, it warns that they do not count" has "$UNTRUSTED" "Claude Code does not trust $(cd "$WORK/proj" && pwd -P) yet, so the sandbox does not open its folder or count $(cd "$WORK/proj" && pwd -P)/.claude/settings.json"
 check "and to accept the trust dialog" has "$UNTRUSTED" "open the project in an interactive Claude Code session once and accept the trust dialog"
 check "and that reading is open meanwhile" has "$UNTRUSTED" "the configuration has no denyRead"
 jq -n --arg p "$(cd "$WORK/proj" && pwd -P)" '{projects: {($p): {hasTrustDialogAccepted: true}}}' > "$WORK/claude.json"

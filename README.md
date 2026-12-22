@@ -24,8 +24,8 @@ It differs in four ways:
   the filtering proxy, for local servers that take calls without a password, such as an IDE's MCP
   server.
 
-No configuration ships with it. Without one, a command gets what sandbox-runtime does of its own:
-it reads everything, writes nothing and reaches no network. When no settings layer has a
+No configuration ships with it. Without one, a command reads everything, writes only the project
+and what Claude Code's own features need, and reaches no network. When no settings layer has a
 `denyRead` entry, the session starts with a warning that commands can read every file your account
 can. Everything else behaves like Claude Code's own sandbox. That includes the network allowlist, the credential denies,
 `excludedCommands`, and the Bash tool's `dangerouslyDisableSandbox` parameter, which runs a call
@@ -369,6 +369,12 @@ one: `/` or `//` from the root, `~/` from the home folder, and anything else fro
 project, local and managed settings, or from the configuration folder in user settings. So `.` in
 a repository's settings is the repository.
 
+**The project is open without an entry.** Commands and Claude's file tools read and write the
+project, the main checkout of its repository and the repository's worktrees, wherever they lie, once
+Claude Code trusts the project. A `denyWrite`, a credential file, or a `denyRead` of something inside
+them closes it again; a `denyRead` of the project itself or a folder above it does not. Three folders
+are never opened this way: the home folder, one above it, and Claude Code's configuration folder.
+
 The project's two files count only once Claude Code trusts the project, as its own record in the
 configuration folder's `.claude.json` has it, for the repository's root. You trust a project by
 accepting the trust dialog when you first start Claude Code there. `claude -p` shows no dialog and
@@ -422,9 +428,9 @@ and nothing else of the home folder, and reach GitHub and npm and nothing else:
   "sandbox": {
     "filesystem": {
       "denyRead": ["/Users", "/Volumes"],
-      "allowRead": [".", "~/.gitconfig", "~/.config/git/config", "~/.config/git/ignore",
+      "allowRead": ["~/.gitconfig", "~/.config/git/config", "~/.config/git/ignore",
         "~/.npm", "~/.local/share/fnm", "~/.local/state/fnm_multishells"],
-      "allowWrite": [".", "/private/tmp", "/tmp", "~/.npm"]
+      "allowWrite": ["/private/tmp", "/tmp", "~/.npm"]
     },
     "network": {
       "allowedDomains": ["github.com", "*.github.com", "*.githubusercontent.com", "registry.npmjs.org"],
@@ -645,10 +651,12 @@ Measured on Claude Code 2.1.353, with `claude-sandbox enable` run in the main ch
   `settings.local.json` from Claude Code, and with it the main checkout as its project. Claude Code
   also applies the worktree's own `.claude/settings.json` and `settings.local.json`, while the
   sandbox reads the main checkout's.
-- So `.` in the configuration is the main checkout. A worktree inside it, such as one under
-  `.claude/worktrees` that Claude Code's `EnterWorktree` makes, is covered. A worktree beside it,
-  such as one a terminal or another tool keeps under `~/.warp/worktrees`, is not: add its folder
-  to `allowRead` and `allowWrite`.
+- So `.` in the configuration is the main checkout, and a relative path names a file there, not the
+  worktree's own.
+- The worktrees themselves are open wherever they lie, one a terminal keeps under
+  `~/.warp/worktrees` included. A worktree counts when git's entry for it and the `.git` file in it
+  name each other: a command can write the entry, but not the file in a folder that is closed to it.
+- From a session in a worktree, the main checkout's settings files are closed too.
 
 ## Leaving the sandbox
 
@@ -735,8 +743,8 @@ Opened, where Claude Code's sandbox has no key for it:
 Closed, where Claude Code's sandbox leaves it open:
 
 - **The folder a session starts in.** Claude Code's sandbox writes wherever the session starts.
-  This one writes only where `allowWrite` opens, wherever a call starts, and in what Claude Code's
-  own features need.
+  This one writes the project and its worktrees, once Claude Code trusts it, where `allowWrite`
+  opens, and in what Claude Code's own features need, wherever a call starts.
 - **The project's settings files**, to commands and to Claude's file tools.
 - **An untrusted project's settings.** Claude Code applied them in a `claude -p` session started
   at the repository's root.
@@ -775,8 +783,8 @@ has known ways out:
   settings name as hooks, and `.mcp.json` with one such as `claude-folders.sb`. All of these run outside the
   sandbox later. Only the project's two settings files are closed.
 - **Another checkout's settings.** The settings files closed are the project's and those of the
-  repository a call starts in. A worktree or repository elsewhere that `allowWrite` opens keeps
-  its `.claude/settings.local.json` writable, and with `enable`, Claude Code applies a worktree's
+  repository a call starts in. Another worktree of the project, or a repository elsewhere that
+  `allowWrite` opens, keeps its `.claude/settings.local.json` writable, and with `enable`, Claude Code applies a worktree's
   own one next to the activation in a session there.
 - **With user settings, the next session.** A repository's settings rank above user settings and
   can switch the sandbox off, see [As user settings](#as-user-settings).

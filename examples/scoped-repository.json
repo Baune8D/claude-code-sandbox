@@ -3,7 +3,6 @@
     "filesystem": {
       "denyRead": ["/Users", "/Volumes"],
       "allowRead": [
-        ".",
         "~/.gitconfig",
         "~/.config/git/config",
         "~/.config/git/ignore",
@@ -11,7 +10,7 @@
         "~/.local/share/fnm",
         "~/.local/state/fnm_multishells"
       ],
-      "allowWrite": [".", "/private/tmp", "/tmp", "~/.npm"]
+      "allowWrite": ["/private/tmp", "/tmp", "~/.npm"]
     },
     "network": {
       "allowedDomains": ["github.com", "*.github.com", "*.githubusercontent.com", "registry.npmjs.org"],

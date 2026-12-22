@@ -22,7 +22,7 @@ process.stdout.write(
     settings: short(userSettingsFile(dir)),
     configDir: short(dir),
     denyRead: (fs.denyRead ?? []).map(short),
-    allowWrite: (fs.allowWrite ?? []).map(short),
+    allowWrite: [...new Set([...effective.folders, ...(fs.allowWrite ?? [])])].map(short),
     profiles: effective.profiles.map(profile => short(profile.path)),
     appleEvents: effective.settings.sandbox?.allowAppleEvents === true,
     ...(effective.problem ? { problem: effective.problem } : {}),

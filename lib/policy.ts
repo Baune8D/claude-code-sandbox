@@ -132,7 +132,7 @@ export function socketProblem(socket: string, config: SandboxRuntimeConfig, home
 // A command reads what allowRead opens and writes what allowWrite opens, with tmpDir, the TMPDIR
 // sandbox-runtime gives commands, and what Claude Code's own features need: its configuration folder
 // read, but for its secrets (claudeCodeNeeds), and what the folder links into ~/.claude, linked, read
-// too; its jobs folder, scratch, the scratchpad folder, and cwdFile, the file the call writes its
+// too; folders, the project and its worktrees (projectFolders in host.ts), read and written; its jobs folder, scratch, the scratchpad folder, and cwdFile, the file the call writes its
 // working directory to, written. The folder a call starts in opens nothing of its own. openRoots
 // names that folder when allowWrite opens it, for the profiles' WRITABLE_CWD. `real` resolves links,
 // as /tmp to /private/tmp, for that decision; a pattern in allowWrite does not count for it. helperFolder, the helper's socket
@@ -155,6 +155,7 @@ export function buildConfig(
     scratch,
     cwdFile,
     linked = [],
+    folders = [],
     real = (p: string) => p,
   }: {
     cwd: string;
@@ -167,6 +168,7 @@ export function buildConfig(
     scratch?: string;
     cwdFile?: string;
     linked?: readonly string[];
+    folders?: readonly string[];
     real?: (p: string) => string;
   },
 ): BuiltConfig {
@@ -178,7 +180,7 @@ export function buildConfig(
 
   const configFiles = configFolderFiles(configDir, home);
   const claude = claudeCodeNeeds(configDir);
-  const helperWrites = [...(tmpDir ? [tmpDir] : []), ...claude.write, ...(scratch ? [scratch] : []), ...(cwdFile ? [cwdFile] : [])];
+  const helperWrites = [...folders, ...(tmpDir ? [tmpDir] : []), ...claude.write, ...(scratch ? [scratch] : []), ...(cwdFile ? [cwdFile] : [])];
   const writeRoots = [...(fs.allowWrite ?? []).filter(p => !/[*?[]/.test(p)).map(p => expandHome(p, home)), ...helperWrites];
   const under = (p: string, root: string) => root === '/' || p === root || p.startsWith(`${root}/`);
   const writable = (p: string) => writeRoots.some(root => under(p, root) || under(real(p), real(root)));
@@ -200,7 +202,7 @@ export function buildConfig(
     filesystem: {
       // A secret the configuration's allowRead names by its very path is the developer's to open.
       denyRead: [...(fs.denyRead ?? []), ...ruleTargets(deny, 'Read'), ...claude.denyRead.filter(p => !(fs.allowRead ?? []).some(a => expandHome(a, home) === p)).map(literal)],
-      allowRead: [...(fs.allowRead ?? []), ...claude.read.map(literal), ...linked.map(literal), ...protect.map(literal)],
+      allowRead: [...(fs.allowRead ?? []), ...folders.map(literal), ...claude.read.map(literal), ...linked.map(literal), ...protect.map(literal)],
       allowWrite: [...(fs.allowWrite ?? []), ...helperWrites.map(literal)],
       denyWrite: [
         ...(fs.denyWrite ?? []),

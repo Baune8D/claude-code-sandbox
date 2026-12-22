@@ -185,6 +185,7 @@ function status(folder: string): void {
   line('refuses commands', effective.problem ?? 'no');
   line('warnings', effective.warnings.length > 0 ? effective.warnings.join('; ') : '(none)');
   list('denyRead', sb.filesystem?.denyRead);
+  list('project folders', effective.folders);
   list('allowRead', sb.filesystem?.allowRead);
   list('allowWrite', sb.filesystem?.allowWrite);
   list('denyWrite', sb.filesystem?.denyWrite);

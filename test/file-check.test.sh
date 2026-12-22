@@ -280,6 +280,27 @@ mkdir -p "$WORK/empty-managed"
 out=$(POLICY_SETTING="$WORK/empty-managed/managed-settings.json" file_check "$(input Read "$APP/a")")
 exactly "a configuration that closes no reads lets every read through, as the sandbox does" "exit 0" "$out"
 
+# A project Claude Code trusts is open without a word in the configuration, and so are its worktrees,
+# but not a folder that only a forged entry in the project's git folder calls one, nor the home
+# folder when it is the project.
+OWN="$FAKE_HOME/Sites/own"
+git init -q "$OWN" && git -C "$OWN" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m x &&
+    git -C "$OWN" worktree add -q --detach "$FAKE_HOME/Sites/own-wt" HEAD && mkdir -p "$OWN/.git/worktrees/forged" "$FAKE_HOME/Private" || exit 1
+printf '%s\n' "$FAKE_HOME/Private/.git" >"$OWN/.git/worktrees/forged/gitdir"
+exits "an untrusted project is closed where the configuration does not open it" 2 "$(file_check "$(input Write "$OWN/a" "$OWN")")"
+jq -n --arg own "$(cd "$OWN" && pwd -P)" --arg wt "$(cd "$FAKE_HOME/Sites/own-wt" && pwd -P)" --arg home "$(cd "$FAKE_HOME" && pwd -P)" \
+    '{projects: ([$own, $wt, $home] | map({(.): {hasTrustDialogAccepted: true}}) | add)}' >"$FAKE_HOME/.claude.json"
+exactly "a trusted one is written" "exit 0" "$(file_check "$(input Write "$OWN/a" "$OWN")")"
+exactly "and read, though the configuration closes the home folder" "exit 0" "$(file_check "$(input Read "$OWN/a" "$OWN")")"
+exactly "and its worktree beside it" "exit 0" "$(file_check "$(input Write "$FAKE_HOME/Sites/own-wt/a" "$OWN")")"
+exactly "and the main checkout from a session in the worktree" "exit 0" "$(file_check "$(input Write "$OWN/a" "$FAKE_HOME/Sites/own-wt")")"
+exits "but not the settings there that switch the sandbox on for the worktree too" 2 "$(file_check "$(input Write "$OWN/.claude/settings.local.json" "$FAKE_HOME/Sites/own-wt")")"
+exits "nor a folder only a forged worktree entry names" 2 "$(file_check "$(input Write "$FAKE_HOME/Private/a" "$OWN")")"
+exits "nor the home folder, trusted as a project" 2 "$(file_check "$(input Write "$FAKE_HOME/Private/a" "$FAKE_HOME")")"
+mkdir -p "$WORK/own-managed" && jq --arg f "$OWN/locked" '.sandbox.filesystem.denyWrite += [$f]' "$POLICY" >"$WORK/own-managed/managed-settings.json"
+exits "and a denyWrite closes a folder of the project" 2 "$(POLICY_SETTING="$WORK/own-managed/managed-settings.json" file_check "$(input Write "$OWN/locked/a" "$OWN")")"
+rm "$FAKE_HOME/.claude.json"
+
 # The Seatbelt profiles the configuration names are closed to Claude's tools as its settings are, and
 # one that is missing or is a link refuses every call rather than lose its rules.
 mkdir -p "$WORK/profiles-managed" "$FAKE_HOME/Code/profiles" && printf '(allow ipc-sysv-sem)\n' > "$FAKE_HOME/Code/profiles/a.sb" || exit 1

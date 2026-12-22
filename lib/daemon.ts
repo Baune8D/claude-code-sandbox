@@ -39,7 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { COMMAND_TEXT_VAR, commandText, cwdFileOf } from './command-text.ts';
 import { answers, startDetached } from './daemon-process.ts';
 import { Passes, decide } from './decide.ts';
-import { type Effective, SCRATCH_FOLDER, configDir, gitRepository, linkedIntoDefault, message, projectSettingsFiles, protectedPaths, readSettings, real, resolved } from './host.ts';
+import { type Effective, SCRATCH_FOLDER, closedSettings, configDir, gitRepository, linkedIntoDefault, message, projectSettingsFiles, protectedPaths, readSettings, real, resolved } from './host.ts';
 import { type GitRepository, type SandboxSettings, buildConfig, configDirOf, extraRules, injectRules, socketProblem } from './policy.ts';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -280,14 +280,14 @@ async function wrap(req: WrapRequest, { dryRun = false } = {}): Promise<string[]
 // The sandbox-exec call for a command: sandbox-runtime's, for the call's folder, with the sandbox's
 // own rules appended to its profile. Neither a command nor Claude's file tools may write the
 // project's settings files, nor those of the repository the call runs in.
-function sandboxed(req: WrapRequest, effective: Pick<Effective, 'settings' | 'profiles'>, git: GitRepository | null, { sentinel = false } = {}): Promise<string[]> {
+function sandboxed(req: WrapRequest, effective: Pick<Effective, 'settings' | 'profiles' | 'folders'>, git: GitRepository | null, { sentinel = false } = {}): Promise<string[]> {
   return oneAtATime(async () => {
     // sandbox-runtime reads the working directory when it writes a profile, so calls are wrapped
     // one at a time, each after a chdir to its own directory.
     process.chdir(req.cwd);
     const protect = protectedPaths();
-    const closeWrites = [...new Set([...projectSettingsFiles(PROJECT), ...(git ? projectSettingsFiles(git.toplevel) : []), ...effective.profiles.map(p => p.path)])];
-    const built = buildConfig(effective.settings, { cwd: req.cwd, home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect, closeWrites, configDir: CONFIG_DIR, scratch: SCRATCH_FOLDER, cwdFile: cwdFileOrNone(req.command), linked: linkedIntoDefault(CONFIG_DIR), real });
+    const closeWrites = [...new Set([...closedSettings(PROJECT), ...(git ? projectSettingsFiles(git.toplevel) : []), ...effective.profiles.map(p => p.path)])];
+    const built = buildConfig(effective.settings, { cwd: req.cwd, home: HOME, helperFolder: HELPER_FOLDER, tmpDir: TMP_DIR, protect, closeWrites, configDir: CONFIG_DIR, scratch: SCRATCH_FOLDER, cwdFile: cwdFileOrNone(req.command), linked: linkedIntoDefault(CONFIG_DIR), folders: effective.folders, real });
     const { argv } = await SandboxManager.wrapWithSandboxArgv(req.command, req.shell, { filesystem: built.config.filesystem });
     const last = argv.length - 1;
     // sandbox-runtime names paths with links resolved, /private/var for /var among them, so each
@@ -345,7 +345,7 @@ function cwdFileOrNone(command: string): string | undefined {
 const shellQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const PROBE_MARK = 'claude-code-sandbox: the rules after the profiles did not apply';
 const PROTECTION_MARK = "claude-code-sandbox: a file of the sandbox's own could be written";
-async function probe(effective: Pick<Effective, 'settings' | 'profiles'>): Promise<string | null> {
+async function probe(effective: Pick<Effective, 'settings' | 'profiles' | 'folders'>): Promise<string | null> {
   const cwd = existsSync(PROJECT) ? PROJECT : '/var/empty';
   let git: GitRepository | null = null;
   try {

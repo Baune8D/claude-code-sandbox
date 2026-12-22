@@ -16,6 +16,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
   SCRATCH_FOLDER,
+  closedSettings,
   configDir,
   gitToplevel,
   linkedIntoDefault,
@@ -89,7 +90,7 @@ try {
   const effective = readSettings(CONFIG_DIR, project);
   if (effective.problem) refuse(`The sandbox's configuration for ${project} cannot be used, so Claude's file tools are refused as its commands are: ${effective.problem}`, unchecked);
   const toplevel = gitToplevel(cwd);
-  const closeWrites = [...new Set([...projectSettingsFiles(project), ...(toplevel ? projectSettingsFiles(toplevel) : []), ...effective.profiles.map(p => p.path)])];
+  const closeWrites = [...new Set([...closedSettings(project), ...(toplevel ? projectSettingsFiles(toplevel) : []), ...effective.profiles.map(p => p.path)])];
   // What a command may reach does not depend on the folder it starts in, so the configuration is
   // built for one no one can write, as the helper's is for the session.
   const built = buildConfig(effective.settings, {
@@ -101,6 +102,7 @@ try {
     configDir: CONFIG_DIR,
     scratch: SCRATCH_FOLDER,
     linked: linkedIntoDefault(CONFIG_DIR),
+    folders: effective.folders,
   });
   // Entries and the path with their folders' own letter case. The path and a deny follow every
   // link in them, and an allow every link but one to a folder above it, which would widen it.

@@ -816,8 +816,8 @@ check "and nothing else" "X-Proxy-Error: blocked-by-allowlist" \
     "$(scoped_call "curl -s --max-time 10 -D - -o /dev/null http://example.com/")"
 # A session in a worktree of the project gets the main checkout's settings.local.json from Claude Code,
 # and with it the main checkout as its project (measured on Claude Code 2.1.353): the project's "."
-# is the main checkout's folder, so a worktree beside it is closed to writes, and one inside it, under
-# .claude/worktrees, is open.
+# is the main checkout's folder. The sandbox opens the project's worktrees itself, wherever they are, but
+# not a folder that only an entry a command forged in the project's git folder calls one.
 git -C "$SCOPED" add .claude/settings.json && git -C "$SCOPED" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm settings \
     && git -C "$SCOPED" worktree add -q --detach "$WORK/scoped-wt" HEAD && git -C "$SCOPED" worktree add -q --detach "$SCOPED/.claude/worktrees/wt" HEAD \
     && test -f "$SCOPED/.claude/worktrees/wt/.claude/settings.json" || exit 1
@@ -826,9 +826,15 @@ scoped_call_in() {
     printf -v quoted '%q' "$2"
     (cd "$1" && scoped env -u CLAUDE_PROJECT_DIR "$PREFIX" "eval $quoted < /dev/null && pwd -P >| /private/tmp/$PROBE-scoped-cwd" 2>&1)
 }
-check "a worktree beside the project is closed to writes from a session there" "refused" \
-    "$(scoped_call_in "$WORK/scoped-wt" 'echo x > wt-file 2>/dev/null && echo wrote || echo refused')"
-check "while one under its .claude/worktrees is open" "committed" \
+check "a worktree beside the project is open to a session there, commits included" "committed" \
+    "$(scoped_call_in "$WORK/scoped-wt" 'echo x > wt-file && git add wt-file && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm wt && echo committed')"
+check "but not the main checkout's settings, which configure it" "Operation not permitted" \
+    "$(scoped_call_in "$WORK/scoped-wt" ": >> $(printf %q "$SCOPED/.claude/settings.json")")"
+check "nor a folder a command's forged worktree entry names" "refused" \
+    "$(scoped_call "mkdir -p .git/worktrees/forged && echo $WORK/scoped-outside/.git > .git/worktrees/forged/gitdir" >/dev/null
+        scoped_call "echo x > $WORK/scoped-outside/forged 2>/dev/null && echo wrote || echo refused")"
+rm -r "$SCOPED/.git/worktrees/forged"
+check "and one under its .claude/worktrees is open" "committed" \
     "$(scoped_call_in "$SCOPED/.claude/worktrees/wt" 'echo x > wt-file && git add wt-file && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm wt && echo committed')"
 check "with that worktree's own settings closed too" "Operation not permitted" \
     "$(scoped_call_in "$SCOPED/.claude/worktrees/wt" ': >> .claude/settings.json')"
