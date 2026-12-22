@@ -1,5 +1,30 @@
 version: 2
 updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    ignore:
+      # Major versions are updated manually
+      - dependency-name: '*'
+        update-types: [version-update:semver-major]
+      # Every version is updated manually: lib/patch-sandbox-runtime.ts and test:sandbox have to be
+      # checked against each release.
+      - dependency-name: '@anthropic-ai/sandbox-runtime'
+    groups:
+      npm:
+        applies-to: version-updates
+        patterns: ['*']
+      npm-security:
+        applies-to: security-updates
+        patterns: ['*']
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -14,20 +39,3 @@ updates:
       github-actions:
         applies-to: version-updates
         patterns: ['*']
-  # sandbox-runtime is bumped by hand: lib/patch-sandbox-runtime.ts and test:sandbox have to be
-  # checked against each release.
-  - package-ecosystem: npm
-    directory: /
-    schedule:
-      interval: weekly
-      day: monday
-    cooldown:
-      default-days: 7
-    commit-message:
-      prefix: chore
-      include: scope
-    ignore:
-      - dependency-name: '@anthropic-ai/sandbox-runtime'
-    groups:
-      dev-dependencies:
-        dependency-type: development
