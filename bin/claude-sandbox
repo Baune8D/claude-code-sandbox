@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# claude-sandbox enable [folder] | disable [folder] | status [folder] — see lib/cli.ts. Runs on the
+# claude-sandbox enable [folder] | disable [folder] | status [folder] | update [ref] — see lib/cli.ts. Runs on the
 # installed copy's own Node, or the one PATH finds in a checkout.
 
 set -u

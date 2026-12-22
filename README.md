@@ -164,13 +164,28 @@ sandbox-runtime version `package-lock.json` pins.
 curl -fsSL https://raw.githubusercontent.com/Baune8D/claude-code-sandbox/main/install.sh | sh
 ```
 
-This installs the newest release into `~/.local/share/claude-code-sandbox`. Run it again to
-update. `| sh -s <ref>` installs a branch, tag or commit instead. `CC_SANDBOX_INSTALL_DIR`
-installs elsewhere, and `CC_SANDBOX_INSTALL_SOURCE=<checkout>` installs from a local checkout:
+This installs the newest release into `~/.local/share/claude-code-sandbox` and links
+`claude-sandbox` into `~/.local/bin`, or into the folder `CC_SANDBOX_BIN_DIR` names. Something else
+by that name there is left as it is. `| sh -s <ref>` installs a branch, tag or commit instead.
+`CC_SANDBOX_INSTALL_DIR` installs elsewhere, and `CC_SANDBOX_INSTALL_SOURCE=<checkout>` installs from a local checkout:
 
 ```sh
 CC_SANDBOX_INSTALL_SOURCE="$PWD" sh install.sh
 ```
+
+### Updating
+
+```sh
+claude-sandbox update
+```
+
+It installs the newest release over the copy it belongs to, or the branch, tag or commit named after
+it, and does nothing when the newest is installed. Run it in a terminal, or as
+`! nosandbox claude-sandbox update` in Claude Code: no sandboxed command may write the sandbox.
+
+When a newer release is out, a session starts with a line that says so. An installed copy asks
+GitHub's API for the newest release at most once a day, in the background, sending nothing but the
+request, and the next session tells you. `CC_SANDBOX_NO_UPDATE_CHECK=1` in your environment turns it off.
 
 An update builds the new copy beside the old one and swaps them with a rename. If anything fails,
 or the update is stopped between the two renames, the old copy is put back. A helper still running
@@ -210,7 +225,7 @@ it does without a sandbox. The sandbox only limits what an approved command can 
 ### For one repository
 
 ```sh
-~/.local/share/claude-code-sandbox/bin/claude-sandbox enable ~/Code/my-app
+claude-sandbox enable ~/Code/my-app
 ```
 
 `enable` merges the settings above into the repository's `.claude/settings.local.json`, with
@@ -400,9 +415,13 @@ Claude Code's own `sandbox` keys mean what they mean there:
 - `excludedCommands`, `enableWeakerNetworkIsolation`, and `allowAppleEvents`, which counts from
   user and managed settings only, as in Claude Code.
 
-Three are this sandbox's own. Claude Code ignores keys it does not know (measured on 2.1.353), so
+Four are this sandbox's own. Claude Code ignores keys it does not know (measured on 2.1.353), so
 the same file serves both:
 
+- `minimumVersion`: the oldest version of this sandbox that reads the file right, such as `"0.2.0"`.
+  An older copy refuses every command, and says to run `claude-sandbox update`. Set it in a
+  repository's settings when they use something newer, so that a colleague's older copy does not
+  misread them. Every layer's counts;
 - `network.deniedLocalPorts`: ports on localhost that commands may not reach, see
   [Closed ports on localhost](#closed-ports-on-localhost);
 - `seatbelt.profiles`: files of Seatbelt rules to append to the profile, see
@@ -872,7 +891,7 @@ The code is TypeScript that Node runs directly, since Node 22.18 and later strip
 
 | File | Purpose |
 | --- | --- |
-| `bin/claude-sandbox` | `enable`, `disable` and `status` |
+| `bin/claude-sandbox` | `enable`, `disable`, `status` and `update` |
 | `bin/claude-sandbox-prefix` | `CLAUDE_CODE_SHELL_PREFIX`: asks the helper how to run each Bash-tool call |
 | `bin/claude-sandbox-guard` | The guard's hooks |
 | `bin/claude-sandbox-file-check` | The file check's hook |
@@ -883,6 +902,8 @@ The code is TypeScript that Node runs directly, since Node 22.18 and later strip
 | `lib/policy.ts` | Turns the configuration into sandbox-runtime's configuration and Seatbelt rules, and decides the file check |
 | `lib/host.ts` | Finds and reads the settings files, git and resolved paths |
 | `lib/cli.ts` | `claude-sandbox`, and the settings that switch the sandbox on |
+| `lib/install.ts` | Where this copy lies, and whether it is an installed one |
+| `lib/version.ts` | This copy's version, and the check for a newer release |
 | `lib/command-text.ts` | Reads the model's command out of Claude Code's string |
 | `lib/decide.ts` | Decides whether a call runs in the sandbox |
 | `lib/file-check.ts` | The file check |
@@ -903,8 +924,11 @@ installed copy ignores:
 - `CC_SANDBOX_CLAUDE_JSON` names another file in place of the configuration folder's
   `.claude.json`.
 
-Three more work everywhere:
+- `CC_SANDBOX_UPDATE_FILE` names another file for the newest release seen.
 
+Four more work everywhere:
+
+- `CC_SANDBOX_NO_UPDATE_CHECK=1` turns the check for a newer release off.
 - `CC_SANDBOX_PROJECT` names the project, as `enable` sets it.
 - `CC_SANDBOX_LOG` names a file the helper logs each decision to.
 - `CC_SANDBOX_IDLE_SECONDS` stops a helper that no call has reached for that long.

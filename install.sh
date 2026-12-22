@@ -13,7 +13,8 @@
 # names, such as main or a commit, with the sandbox-runtime it pins and a Node of its own, so
 # nothing is looked up on PATH. The INSTALLED file it writes is what tells the prefix, the guard
 # and the helper that they are an installed copy. A helper still running from the copy this one
-# replaces sees its files change and gives way to a new one at the next call.
+# replaces sees its files change and gives way to a new one at the next call. `claude-sandbox update` runs
+# this script again for the copy it belongs to.
 #
 # For trying a change before it is released: CC_SANDBOX_INSTALL_SOURCE names a local checkout to
 # install from. CC_SANDBOX_INSTALL_CURL names another curl, for the suite.
@@ -147,7 +148,7 @@ fi
 # first half, so their result is checked instead.
 for required in bin/claude-sandbox-prefix bin/claude-sandbox-guard bin/nosandbox bin/claude-sandbox-file-check bin/claude-sandbox \
     lib/helper-client.sh lib/daemon.ts lib/daemon-process.ts lib/decide.ts lib/policy.ts lib/settings.ts lib/command-text.ts \
-    lib/host.ts lib/file-check.ts lib/describe.ts lib/cli.ts hooks/session-context.sh node_modules/@anthropic-ai/sandbox-runtime/package.json; do
+    lib/host.ts lib/install.ts lib/version.ts lib/file-check.ts lib/describe.ts lib/cli.ts hooks/session-context.sh node_modules/@anthropic-ai/sandbox-runtime/package.json; do
     case $required in
         bin/*) [ -f "$new/$required" ] && [ -x "$new/$required" ] ;;
         *) [ -f "$new/$required" ] && [ -r "$new/$required" ] ;;
@@ -168,7 +169,26 @@ publishing=true
 move_to "$new" "$DEST" || { say "the new copy could not be moved to $DEST, which something else may have taken, so nothing was replaced"; exit 1; }
 published=true
 say "installed $version into $DEST"
-say "to switch it on for a project: $DEST/bin/claude-sandbox enable <project>, then configure it: see the README"
+
+# claude-sandbox by its name alone, through a link in ~/.local/bin, where Claude Code's own installer
+# puts claude, or in the folder CC_SANDBOX_BIN_DIR names. A link that leads to this copy, or nowhere, is
+# made anew, and anything else there is left as it is.
+bin="${CC_SANDBOX_BIN_DIR:-$HOME/.local/bin}"
+command="$DEST/bin/claude-sandbox"
+if [ -L "$bin/claude-sandbox" ] && { [ ! -e "$bin/claude-sandbox" ] || [ "$(readlink "$bin/claude-sandbox")" = "$DEST/bin/claude-sandbox" ]; }; then
+    rm -f "$bin/claude-sandbox"
+fi
+if [ -e "$bin/claude-sandbox" ] || [ -L "$bin/claude-sandbox" ]; then
+    say "left $bin/claude-sandbox as it is, which is not this copy's"
+elif mkdir -p "$bin" 2> /dev/null && ln -s "$DEST/bin/claude-sandbox" "$bin/claude-sandbox" 2> /dev/null; then
+    case ":$PATH:" in
+        *":$bin:"*) command=claude-sandbox ;;
+        *) say "linked claude-sandbox into $bin, which is not on PATH: add it there to run claude-sandbox by its name" ;;
+    esac
+else
+    say "could not link claude-sandbox into $bin, so run it as $DEST/bin/claude-sandbox"
+fi
+say "to switch it on for a project: $command enable <project>, then configure it: see the README"
 
 # The prefix and the guard refuse every Bash call under a bash older than 5, and they get the one
 # #!/usr/bin/env bash finds, on this terminal's PATH for a Claude Code started from it. Last, and

@@ -159,6 +159,31 @@ TRUSTED=$(CC_SANDBOX_MANAGED_DIR="$WORK/unconfigured" CC_SANDBOX_CLAUDE_JSON="$W
 check "once trusted, the project's settings configure it" has "$TRUSTED" "comes from $WORK/user-settings.json, $SHORT_PROJ/.claude/settings.json, merged"
 rm -r "$WORK/proj/.claude"
 
+# A newer release is told to the developer alone, from what the last check recorded, and a record a day
+# old is looked up again in a process the session does not wait for. A checkout looks nothing up.
+check "a checkout says nothing of releases" lacks "$OUT" "is available"
+record() { jq -n --arg v "$1" --argjson t "$2" '{checked: $t, version: $v}' > "$WORK/newest.json"; }
+now=$(($(date +%s) * 1000))
+record 999.0.0 "$now"
+NEWER=$(CC_SANDBOX_UPDATE_FILE="$WORK/newest.json" hook "$WORK/newer-env")
+# shellcheck disable=SC2016  # the backticks are the text's own
+check "a newer release is told to the developer, with the command" has "$(jq -r .systemMessage <<<"$NEWER")" 'claude-code-sandbox 999.0.0 is available, and '
+check "and not to the model" lacks "$(jq -r .hookSpecificOutput.additionalContext <<<"$NEWER")" "is available"
+check "unless the developer turned the check off" lacks "$(CC_SANDBOX_NO_UPDATE_CHECK=1 CC_SANDBOX_UPDATE_FILE="$WORK/newest.json" hook "$WORK/newer-env")" "is available"
+record 0.0.1 "$now"
+check "a release that is not newer is not told" lacks "$(CC_SANDBOX_UPDATE_FILE="$WORK/newest.json" hook "$WORK/newer-env")" "is available"
+cat > "$WORK/curl" <<EOF
+#!/bin/sh
+echo x >> "$WORK/curl-calls"
+echo '{"tag_name": "v998.0.0"}'
+EOF
+chmod +x "$WORK/curl"
+check "a fresh record is not looked up again" test ! -e "$WORK/curl-calls"
+record 0.0.1 0
+CC_SANDBOX_UPDATE_FILE="$WORK/newest.json" CC_SANDBOX_INSTALL_CURL="$WORK/curl" hook "$WORK/newer-env" > /dev/null
+for _ in $(seq 50); do [[ $(jq -r .version "$WORK/newest.json" 2> /dev/null) == 998.0.0 ]] && break; sleep 0.1; done
+check "an old one is, for the next session" has "$(cat "$WORK/newest.json")" "998.0.0"
+
 # The hook puts the sandbox's bin folder on PATH for the developer's `! nosandbox`.
 # shellcheck disable=SC2016  # expanded by the inner bash, which gets the file as its argument
 check "it puts its bin folder on PATH, where nosandbox is found" test \

@@ -11,6 +11,7 @@
 
 import { dirname, resolve } from 'node:path';
 import type { SandboxSettings } from './policy.ts';
+import { compareVersions, isVersion } from './version.ts';
 
 export type Scope = 'user' | 'project' | 'local' | 'managed';
 
@@ -41,11 +42,19 @@ const NETWORK_LISTS = ['allowedDomains', 'deniedDomains', 'allowUnixSockets', 'a
 // Why a layer's sandbox block cannot be used, or null. A layer without one is fine. Keys the sandbox
 // does not read, such as Claude Code's own sandbox.enabled, are left alone. A block it cannot read
 // refuses rather than being skipped: skipping one with read denies in it would open what they close.
-export function layerProblem(settings: unknown): string | null {
+// With version, this copy's, a file that asks for a newer one refuses before the rest of it is read,
+// since what it holds may be of a kind this copy does not know.
+export function layerProblem(settings: unknown, version?: string): string | null {
   if (!isObject(settings)) return 'it is not a settings object';
   const sb = settings.sandbox;
   if (sb === undefined) return null;
   if (!isObject(sb)) return 'its sandbox is not an object';
+  if (sb.minimumVersion !== undefined) {
+    if (!isVersion(sb.minimumVersion)) return 'its sandbox.minimumVersion is not a version such as 1.2.0';
+    if (version !== undefined && compareVersions(version, sb.minimumVersion) < 0) {
+      return `its sandbox.minimumVersion asks for claude-code-sandbox ${sb.minimumVersion} or newer, and ${version} is installed: run \`claude-sandbox update\` in a terminal`;
+    }
+  }
   for (const key of ['allowAppleEvents', 'enableWeakerNetworkIsolation', 'allowUnsandboxedCommands'] as const) {
     if (sb[key] !== undefined && typeof sb[key] !== 'boolean') return `its sandbox.${key} is not true or false`;
   }

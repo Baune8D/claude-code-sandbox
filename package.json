@@ -1,5 +1,6 @@
 {
   "name": "claude-code-sandbox",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "A Seatbelt sandbox for Claude Code's Bash tool and file tools on macOS, built on Anthropic's sandbox-runtime",

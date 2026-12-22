@@ -28,7 +28,7 @@ that work, the work wins, and the README says what was given up.
 - **The configuration is Claude Code's own settings.** The sandbox reads the `sandbox` blocks of
   the files Claude Code reads, merged as Claude Code merges them, with Claude Code's limits on
   scopes and its managed locks (`mergeLayers()` in `lib/settings.ts`). Its own keys are
-  `network.deniedLocalPorts` and `seatbelt.profiles`, which Claude Code ignores.
+  `minimumVersion`, `network.deniedLocalPorts` and `seatbelt.profiles`, which Claude Code ignores.
   Add a key of our own only for what Claude Code's keys cannot say. The README's comparison with
   Claude Code's sandbox lists every difference in behaviour.
 - **No configuration ships with it, and none is required.** What sandbox-runtime does of its own
@@ -145,6 +145,10 @@ Hold every change against these:
 - A change to an example profile, the merge rules or an example updates the README section that explains
   it, in the same commit.
 
+- **A release** bumps `version` in `package.json` and `package-lock.json`, runs all three suites on a
+  Mac, and is a GitHub release at the tag `v<version>`, which CI checks. `claude-sandbox update`, the
+  notice and `sandbox.minimumVersion` compare that version, so it is three numbers and nothing else.
+
 ## Testing
 
 - `npm test` runs types, lint, the unit tests and the shell suites, anywhere. CI runs it on Ubuntu
@@ -156,7 +160,7 @@ Hold every change against these:
 - The suites need bash 5. They give the helper a socket, managed and user settings and a trust
   record of their own, and never touch the developer's running helpers.
 - An installed copy ignores `CC_SANDBOX_SOCKET`, `CC_SANDBOX_DAEMON`, `CC_SANDBOX_USER_SETTINGS`,
-  `CC_SANDBOX_MANAGED_DIR` and `CC_SANDBOX_CLAUDE_JSON`, since a repository's settings could set
+  `CC_SANDBOX_MANAGED_DIR`, `CC_SANDBOX_CLAUDE_JSON` and `CC_SANDBOX_UPDATE_FILE`, since a repository's settings could set
   them too. Keep it that way
   for any new test variable that could move what the sandbox reads.
 - A Unix socket path holds at most 104 bytes on macOS. The suites' homes under `$TMPDIR` leave

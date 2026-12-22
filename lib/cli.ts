@@ -3,6 +3,7 @@
 //     claude-sandbox enable [folder]     switch the sandbox on for the folder's project
 //     claude-sandbox disable [folder]    switch it off again
 //     claude-sandbox status [folder]     what the sandbox reads for the project, and why it refuses
+//     claude-sandbox update [ref]        install the newest release over this copy, or the ref named
 //     claude-sandbox activation <root>   the settings that switch it on, for install.sh
 //
 // enable writes the activation into the project's .claude/settings.local.json, which is the user's
@@ -10,14 +11,15 @@
 // that file, and the project's settings.json, to sandboxed commands and Claude's file tools, so only
 // the user changes them, from outside the sandbox.
 
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { claudeJsonFile, configDir, gitToplevel, readSettings, real, userSettingsFile } from './host.ts';
+import { INSTALLED, ROOT } from './install.ts';
 import { trustedBy } from './settings.ts';
+import { VERSION, compareVersions, newestRelease } from './version.ts';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -177,6 +179,7 @@ function status(folder: string): void {
   const sb = effective.settings.sandbox ?? {};
   const line = (label: string, value: string) => console.log(`${`${label}:`.padEnd(19)}${value}`);
   const list = (label: string, values: readonly unknown[] | undefined) => line(label, values && values.length > 0 ? values.map(v => (typeof v === 'string' ? short(v) : JSON.stringify(v))).join(', ') : '(none)');
+  line('version', `${VERSION}, in ${short(ROOT)}`);
   line('project', short(project));
   line('config folder', `${short(dir)} (read but for .claude.json, backups and ide; jobs written)`);
   line('trusted', trusted ? 'yes' : 'no, so the project\'s .claude settings do not count');
@@ -199,14 +202,34 @@ function status(folder: string): void {
   list('seatbelt profiles', effective.profiles.map(profile => profile.path));
 }
 
+// The installer of this copy, given the copy's own folder: with no ref it finds the newest release and
+// hands over to that release's own installer. It is read whole before it runs, since it replaces the
+// folder it lies in.
+function update(ref: string | undefined): void {
+  if (process.env.SANDBOX_RUNTIME) throw new Error('no sandboxed command may write the sandbox itself: run this in a terminal, or as `! nosandbox claude-sandbox update` in Claude Code');
+  if (!INSTALLED) throw new Error(`${short(ROOT)} is a checkout, not an installed copy: update it with git`);
+  if (ref === undefined) {
+    const newest = newestRelease(process.env.CC_SANDBOX_INSTALL_CURL || '/usr/bin/curl');
+    if (newest !== null && compareVersions(newest, VERSION) <= 0) {
+      console.log(`claude-code-sandbox ${VERSION} is installed, and the newest release is ${newest}: nothing to update.`);
+      return;
+    }
+  }
+  const script = readFileSync(join(ROOT, 'install.sh'), 'utf8');
+  const run = spawnSync('/bin/sh', ['-c', script, 'install.sh', ...(ref === undefined ? [] : [ref])], { stdio: 'inherit', env: { ...process.env, CC_SANDBOX_INSTALL_DIR: ROOT } });
+  if (run.error) throw run.error;
+  process.exitCode = run.status ?? 1;
+}
+
 const [command, argument] = process.argv.slice(2);
 try {
   if (command === 'activation' && argument) console.log(JSON.stringify(activation(resolve(argument)), null, 2));
   else if (command === 'enable') enable(resolve(argument ?? '.'));
   else if (command === 'disable') disable(resolve(argument ?? '.'));
   else if (command === 'status') status(resolve(argument ?? '.'));
+  else if (command === 'update') update(argument);
   else {
-    console.error('usage: claude-sandbox enable [folder] | disable [folder] | status [folder]');
+    console.error('usage: claude-sandbox enable [folder] | disable [folder] | status [folder] | update [ref]');
     process.exit(2);
   }
 } catch (e) {

@@ -95,5 +95,8 @@ if [[ -n $warnings ]]; then
     done <<<"$warnings"
     message="claude-code-sandbox: ${message}"
 fi
+# A newer release is the developer's business alone.
+update=$(value update)
+[[ -n $update ]] && message+="${message:+ }${update}."
 jq -n --arg context "$context" --arg message "$message" \
     '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $context}} + (if $message == "" then {} else {systemMessage: $message} end)'

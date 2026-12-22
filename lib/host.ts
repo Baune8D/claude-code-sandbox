@@ -6,19 +6,14 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { INSTALLED, ROOT, testing } from './install.ts';
 import { type GitRepository, type Profile, type SandboxSettings, configDirOf, configDirProblem, expandHome } from './policy.ts';
 import { type Layer, type Scope, layerProblem, mergeLayers, openReadsWarning, trustedBy } from './settings.ts';
+import { VERSION } from './version.ts';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const ROOT = join(HERE, '..');
-export const INSTALLED = existsSync(join(ROOT, 'INSTALLED'));
-
-// The test suites move what the sandbox reads, through variables an installed copy ignores, since a
-// repository's settings could set them too: CC_SANDBOX_USER_SETTINGS names the user's settings file,
+// The suites name files of their own: CC_SANDBOX_USER_SETTINGS the user's settings file,
 // CC_SANDBOX_MANAGED_DIR the folder of the managed settings, and CC_SANDBOX_CLAUDE_JSON the file
 // Claude Code records trust in.
-const testing = (name: string): string | undefined => (INSTALLED ? undefined : process.env[name] || undefined);
 
 // What no sandboxed command and none of Claude's file tools may write, whatever the configuration
 // opens: the installed copy, whose code decides what the sandbox allows. A checkout is left
@@ -115,7 +110,7 @@ export function readSettings(dir: string, project: string): Effective {
       problems.push(`${file} is not valid JSON`);
       return;
     }
-    const problem = layerProblem(parsed);
+    const problem = layerProblem(parsed, VERSION);
     if (problem) problems.push(`the sandbox settings in ${file} cannot be used: ${problem}`);
     else layers.push({ scope, source: file, settings: parsed });
   };

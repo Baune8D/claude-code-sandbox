@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
 jobs:
@@ -31,6 +32,16 @@ jobs:
       # and must run on a Mac outside any sandbox; they are run by hand before a release.
       - run: npm ci
       - run: npm test
+
+  # `claude-sandbox update` and sandbox.minimumVersion compare the version in package.json with the tag.
+  tag:
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - run: test "v$(jq -r .version package.json)" = "$GITHUB_REF_NAME"
 
   shellcheck:
     runs-on: ubuntu-24.04

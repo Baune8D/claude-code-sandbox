@@ -20,6 +20,8 @@ WORK="$(mktemp -d)"
 FAKE_HOME="$WORK/home"
 DEST="$WORK/opt/sandbox"
 REAL_HOME="$HOME"
+# The installer links claude-sandbox into ~/.local/bin, which no install of the suite may touch.
+REAL_LINK=$(readlink "$REAL_HOME/.local/bin/claude-sandbox" || echo none)
 cleanup() {
     for pid in "$FAKE_HOME"/.cache/claude-sandbox/*.sock.pid; do [[ -f $pid ]] && kill "$(cat "$pid")" 2>/dev/null; done
     rm -rf "$WORK"
@@ -58,7 +60,7 @@ exactly() {
 # test gives it one.
 install() {
     env -i HOME="$REAL_HOME" PATH="${TERMINAL_PATH:-/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin}" HOMEBREW_PREFIX="$WORK/brew" \
-        CC_SANDBOX_INSTALL_SOURCE="$1" CC_SANDBOX_INSTALL_DIR="$DEST" /bin/sh "$ROOT/install.sh" 2>&1
+        CC_SANDBOX_INSTALL_SOURCE="$1" CC_SANDBOX_INSTALL_DIR="$DEST" CC_SANDBOX_BIN_DIR="$WORK/linked-bin" /bin/sh "$ROOT/install.sh" 2>&1
     echo "exit $?"
 }
 
@@ -82,6 +84,9 @@ check "and sandbox-runtime" "sandbox-runtime" "$(ls "$DEST/node_modules/@anthrop
 check "with the tunnel fix lib/patch-sandbox-runtime.ts carries" "carries the fix" \
     "$(grep -qF "upstream.on('close', hadError => { if (hadError) socket.destroy(); });" "$DEST/node_modules/@anthropic-ai/sandbox-runtime/dist/sandbox/http-proxy.js" && echo "carries the fix" || echo "lacks it")"
 check "and the INSTALLED file" "local " "$(cat "$DEST/INSTALLED")"
+check "and links claude-sandbox where it can be run by its name" "$DEST/bin/claude-sandbox" "$(readlink "$WORK/linked-bin/claude-sandbox")"
+check "saying the folder is not on PATH" "$WORK/linked-bin, which is not on PATH" "$out"
+check "through which it runs, and names its version" "version:           $(jq -r .version "$ROOT/package.json"), in " "$(HOME="$FAKE_HOME" "$WORK/linked-bin/claude-sandbox" status "$WORK/repo" 2>&1)"
 check "and no tests" "absent" "$([[ -e $DEST/test ]] && echo present || echo absent)"
 exactly "under Apple's bash, it ends by saying to install bash 5 with Homebrew" \
     "install-sandbox: bash on PATH is /bin/bash 3.2, but the sandbox needs bash 5: install it with 'brew install bash'" \
@@ -182,7 +187,7 @@ check "and an Edit deny on the copy, as an absolute path" "\"Edit(/$DEST/**)\"" 
 exactly "with Claude Code's own sandbox off" "false" "$(jq .sandbox.enabled <<<"$settings")"
 exactly "and hooks explicitly on, so that a repository's settings below cannot switch them off" "false" "$(jq .disableAllHooks <<<"$settings")"
 
-out=$(env -i HOME="$REAL_HOME" PATH=/usr/bin:/bin CC_SANDBOX_INSTALL_SOURCE="$ROOT" CC_SANDBOX_INSTALL_DIR="$WORK/with space/sandbox" /bin/sh "$ROOT/install.sh" 2>&1; echo "exit $?")
+out=$(env -i HOME="$REAL_HOME" PATH=/usr/bin:/bin CC_SANDBOX_INSTALL_SOURCE="$ROOT" CC_SANDBOX_INSTALL_DIR="$WORK/with space/sandbox" CC_SANDBOX_BIN_DIR="$WORK/linked-bin" /bin/sh "$ROOT/install.sh" 2>&1; echo "exit $?")
 check "a destination a shell would split is refused, since the settings name it unquoted" "may hold only letters, digits" "$out"
 exactly "with exit 1" "exit 1" "$(tail -n 1 <<<"$out")"
 
@@ -210,7 +215,7 @@ if mkdir "$DEST.installing"; then
     exactly "with exit 1" "exit 1" "$(tail -n 1 <<<"$out")"
     check "and leaves the lock of the one running" "present" "$([[ -d $DEST.installing ]] && echo present || echo absent)"
     out=$(env -i HOME="$REAL_HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin \
-        CC_SANDBOX_INSTALL_SOURCE="$ROOT" CC_SANDBOX_INSTALL_DIR="$DEST/" /bin/sh "$ROOT/install.sh" 2>&1; echo "exit $?")
+        CC_SANDBOX_INSTALL_SOURCE="$ROOT" CC_SANDBOX_INSTALL_DIR="$DEST/" CC_SANDBOX_BIN_DIR="$WORK/linked-bin" /bin/sh "$ROOT/install.sh" 2>&1; echo "exit $?")
     check "a destination given with a trailing slash meets the same lock" "another install into $DEST is running" "$out"
     exactly "with exit 1" "exit 1" "$(tail -n 1 <<<"$out")"
     check "and leaves it in place" "present" "$([[ -d $DEST.installing ]] && echo present || echo absent)"
@@ -220,14 +225,14 @@ else
     echo "FAIL the lock fixture could not be created"
 fi
 out=$(env -i HOME="$REAL_HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin \
-    CC_SANDBOX_INSTALL_SOURCE="$ROOT" CC_SANDBOX_INSTALL_DIR="$DEST/" /bin/sh "$ROOT/install.sh" 2>&1; echo "exit $?")
+    CC_SANDBOX_INSTALL_SOURCE="$ROOT" CC_SANDBOX_INSTALL_DIR="$DEST/" CC_SANDBOX_BIN_DIR="$WORK/linked-bin" /bin/sh "$ROOT/install.sh" 2>&1; echo "exit $?")
 check "a destination with a trailing slash installs, its lock beside it" "exit 0" "$out"
 
 # NODE_OPTIONS can name a file in the copy being replaced, which is gone while the copies are moved.
 echo 'globalThis.preloaded = true' >"$DEST/preload.js"
 mkdir -p "$WORK/marked" && (cd "$ROOT" && tar -cf - --exclude node_modules --exclude test .) | tar -xf - -C "$WORK/marked" && touch "$WORK/marked/marker"
 out=$(env -i HOME="$REAL_HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin NODE_OPTIONS="--require \"$DEST/preload.js\"" \
-    CC_SANDBOX_INSTALL_SOURCE="$WORK/marked" CC_SANDBOX_INSTALL_DIR="$DEST" /bin/sh "$ROOT/install.sh" 2>&1; echo "exit $?")
+    CC_SANDBOX_INSTALL_SOURCE="$WORK/marked" CC_SANDBOX_INSTALL_DIR="$DEST" CC_SANDBOX_BIN_DIR="$WORK/linked-bin" /bin/sh "$ROOT/install.sh" 2>&1; echo "exit $?")
 exactly "an update whose NODE_OPTIONS preloads a file from the installed copy installs" "exit 0" "$(tail -n 1 <<<"$out")"
 check "and puts the new copy in place" "present" "$([[ -e $DEST/marker ]] && echo present || echo absent)"
 check "without the old one's files" "absent" "$([[ -e $DEST/preload.js ]] && echo present || echo absent)"
@@ -247,7 +252,11 @@ check "and the update reused the installed Node" "v24.22.2" "$("$DEST/node/bin/n
 
 # The bash running this suite, which is 5, found first on the terminal's PATH.
 mkdir -p "$WORK/bash5" && ln -s "$BASH" "$WORK/bash5/bash"
+rm "$WORK/linked-bin/claude-sandbox" && echo "of another program" > "$WORK/linked-bin/claude-sandbox"
 out=$(TERMINAL_PATH="$WORK/bash5:/usr/bin:/bin:/usr/sbin:/sbin" install "$ROOT")
+check "an install leaves another program's claude-sandbox as it is" "left $WORK/linked-bin/claude-sandbox as it is" "$out"
+check "with its content" "of another program" "$(cat "$WORK/linked-bin/claude-sandbox")"
+rm "$WORK/linked-bin/claude-sandbox"
 check "an install from a terminal whose PATH finds bash 5 installs" "exit 0" "$out"
 check "and says nothing about bash" "absent" "$(grep -q 'needs bash 5' <<<"$out" && echo present || echo absent)"
 
@@ -271,7 +280,7 @@ printf '{"tag_name": "v1.2.3"}\n' > "$WORK/latest.json"
 from_github() {
     : > "$WORK/curl-calls"
     env -i HOME="$REAL_HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin CURL_CALLS="$WORK/curl-calls" CURL_LATEST="${CURL_LATEST:-$WORK/latest.json}" \
-        CC_SANDBOX_INSTALL_CURL="$WORK/stub-curl/curl" CC_SANDBOX_INSTALL_DIR="$WORK/from-github/sandbox" /bin/sh -s ${1+"$1"} < <(cat "$ROOT/install.sh") 2>&1
+        CC_SANDBOX_INSTALL_CURL="$WORK/stub-curl/curl" CC_SANDBOX_INSTALL_DIR="$WORK/from-github/sandbox" CC_SANDBOX_BIN_DIR="$WORK/linked-bin" /bin/sh -s ${1+"$1"} < <(cat "$ROOT/install.sh") 2>&1
     echo "exit $?"
 }
 mkdir -p "$WORK/from-github"
@@ -290,6 +299,38 @@ check "a ref given is the one it downloads" "https://codeload.github.com/Baune8D
 check "and no release is looked up" "absent" "$(grep -q '/releases' "$WORK/curl-calls" && echo present || echo absent)"
 exactly "a download that fails fails the install" "exit 22" "$(tail -n 1 <<<"$out")"
 check "and leaves nothing where it would have installed" "absent" "$([[ -e $WORK/from-github/sandbox ]] && echo present || echo absent)"
+
+# claude-sandbox update, on the installed copy: it hands over to the newest release's installer when
+# that is newer, and leaves the copy alone when it is not.
+update() {
+    : > "$WORK/curl-calls"
+    env HOME="$FAKE_HOME" CURL_CALLS="$WORK/curl-calls" CURL_LATEST="${CURL_LATEST:-$WORK/latest.json}" CC_SANDBOX_INSTALL_CURL="$WORK/stub-curl/curl" \
+        CC_SANDBOX_BIN_DIR="$WORK/linked-bin" "$DEST/bin/claude-sandbox" update "$@" 2>&1
+    echo "exit $?"
+}
+version=$(jq -r .version "$ROOT/package.json")
+before=$(cat "$DEST/INSTALLED")
+printf '{"tag_name": "v999.0.0"}\n' > "$WORK/newer.json"
+out=$(CURL_LATEST="$WORK/newer.json" update)
+check "claude-sandbox update runs the newest release's own installer" "the release install.sh, given v999.0.0" "$out"
+exactly "and exits as it does" "exit 0" "$(tail -n 1 <<<"$out")"
+printf '{"tag_name": "v%s"}\n' "$version" > "$WORK/same.json"
+out=$(CURL_LATEST="$WORK/same.json" update)
+check "with the newest release installed, it has nothing to update" "the newest release is $version: nothing to update" "$out"
+check "and downloads no installer" "absent" "$(grep -q 'install.sh' "$WORK/curl-calls" && echo present || echo absent)"
+out=$(update main)
+check "a ref named is the one it downloads" "tar.gz/main" "$(cat "$WORK/curl-calls")"
+exactly "and a download that fails fails the update" "exit 22" "$(tail -n 1 <<<"$out")"
+exactly "leaving the installed copy as it was" "$before" "$(cat "$DEST/INSTALLED")"
+check "a sandboxed call cannot update the sandbox, and says where to" "run this in a terminal" "$(bash_call "$(printf %q "$DEST/bin/claude-sandbox") update")"
+# A repository that asks for a newer copy.
+cp "$FAKE_HOME/.claude/settings.json" "$WORK/user-settings.json"
+jq '.sandbox.minimumVersion = "999.0.0"' "$WORK/user-settings.json" > "$FAKE_HOME/.claude/settings.json"
+check "settings that ask for a newer sandbox refuse every call, saying how to update" "asks for claude-code-sandbox 999.0.0 or newer, and $version is installed" "$(bash_call 'echo ran')"
+cp "$WORK/user-settings.json" "$FAKE_HOME/.claude/settings.json"
+check "and one that asks for no more runs" "ran" "$(bash_call 'echo ran')"
+
+exactly "the suite left the real ~/.local/bin as it was" "$REAL_LINK" "$(readlink "$REAL_HOME/.local/bin/claude-sandbox" || echo none)"
 
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
